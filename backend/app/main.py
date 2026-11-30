@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import re
 import sys
 import time
@@ -10,6 +11,9 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
+
+from .http_cache import HttpGetCacheMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import inspect, text
@@ -89,8 +93,10 @@ logger = logging.getLogger("xueji")
 if not logger.handlers:
     logger.setLevel(logging.INFO)
     formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+    _worker = os.environ.get("XUEJI_TEST_WORKER") or os.environ.get("PYTEST_XDIST_WORKER", "")
+    _log_name = f"app-{_worker}.log" if _worker else "app.log"
     file_handler = RotatingFileHandler(
-        LOG_DIR / "app.log", maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
+        LOG_DIR / _log_name, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
     )
     file_handler.setFormatter(formatter)
     stream_handler = logging.StreamHandler()
@@ -103,18 +109,49 @@ if not logger.handlers:
 def ensure_schema() -> None:
     """建表并为旧数据库补充新增列，SQLite 与 MySQL 通用。"""
     Base.metadata.create_all(bind=engine)
-    inspector = inspect(engine)
-    tables = set(inspector.get_table_names())
+
+    def _table_columns(connection, table: str) -> set:
+        # 不用 Inspector 缓存：全量测试里刚 DROP/重建后，反射结果会串台
+        dialect = connection.dialect.name
+        if dialect == "sqlite":
+            rows = connection.execute(text(f"PRAGMA table_info('{table}')")).fetchall()
+            return {row[1] for row in rows}
+        rows = connection.execute(
+            text(
+                "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table"
+            ),
+            {"table": table},
+        ).fetchall()
+        return {row[0] for row in rows}
+
+    def _table_names(connection) -> set:
+        dialect = connection.dialect.name
+        if dialect == "sqlite":
+            rows = connection.execute(
+                text("SELECT name FROM sqlite_master WHERE type='table'")
+            ).fetchall()
+            return {row[0] for row in rows}
+        rows = connection.execute(text("SHOW TABLES")).fetchall()
+        return {row[0] for row in rows}
 
     def add_columns(table: str, columns: dict) -> None:
-        if table not in tables:
-            return
-        existing = {column["name"] for column in inspector.get_columns(table)}
-        for name, ddl in columns.items():
-            if name in existing:
-                continue
-            with engine.begin() as connection:
-                connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+        with engine.begin() as connection:
+            if table not in _table_names(connection):
+                return
+            existing = _table_columns(connection, table)
+            for name, ddl in columns.items():
+                if name in existing:
+                    continue
+                try:
+                    connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+                    existing.add(name)
+                except Exception as exc:
+                    message = str(exc).lower()
+                    if "duplicate column" in message or "already exists" in message:
+                        existing.add(name)
+                        continue
+                    raise
 
     add_columns(
         "mistakes",
@@ -167,8 +204,20 @@ def ensure_schema() -> None:
     )
 
 
+def _reject_default_secret() -> None:
+    """生产环境禁止带着仓库里的默认签名密钥启动。"""
+    from .config import settings
+
+    app_env = os.getenv("APP_ENV", "").lower()
+    if os.getenv("XUEJI_TESTING") == "1" or app_env not in ("production", "prod"):
+        return
+    if settings.SECRET_KEY in ("", "xueji-dev-secret-please-change"):
+        raise RuntimeError("生产环境必须通过环境变量 SECRET_KEY 设置随机长串")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _reject_default_secret()
     ensure_schema()
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     try:
@@ -198,6 +247,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# 加在 GZip 内侧，缓存的是未压缩 JSON；写请求在这里递增版本号
+app.add_middleware(HttpGetCacheMiddleware)
+app.add_middleware(GZipMiddleware, minimum_size=800)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -209,12 +261,18 @@ app.add_middleware(
 
 @app.middleware("http")
 async def cache_control(request: Request, call_next):
-    """入口 HTML 不缓存，带内容哈希的静态资源长缓存，避免旧样式被浏览器复用。"""
+    """仅对带内容哈希的打包文件长缓存；app.js / style.css / HTML 禁止缓存。"""
+    import re
+
     response = await call_next(request)
     path = request.url.path
     suffix = path.rsplit("/", 1)[-1]
-    if "/assets/" in path or "." in suffix:
-        response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+    # app-xxxxx.js / GoalSetup-xxxxx.js / style-xxxxx.css 才长缓存；入口 HTML 禁止缓存
+    hashed_asset = bool(re.search(r"-[A-Za-z0-9_]{6,}\.(js|css)$", suffix))
+    if hashed_asset:
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif path.startswith("/api"):
+        response.headers.setdefault("Cache-Control", "no-store")
     else:
         response.headers["Cache-Control"] = "no-store"
     return response

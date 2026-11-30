@@ -2,14 +2,18 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api'
-import { store, notify } from '../store'
+import { store, notify, daysLeft } from '../store'
+import { readDashCache, writeDashCache } from '../dashCache'
 import DetailModal from '../components/DetailModal.vue'
 import TaskPracticeModal from '../components/TaskPracticeModal.vue'
 import CoachStream from '../components/CoachStream.vue'
 
 const router = useRouter()
-const loading = ref(true)
-const data = ref(null)
+// Kong/swrv：有本地缓存则首帧直接出内容，骨架屏只留给冷启动
+const _seed = readDashCache(store.user?.id, store.currentGoalId)
+const loading = ref(!_seed?.data)
+const revalidating = ref(false)
+const data = ref(_seed?.data || null)
 const loadError = ref('')
 const detail = ref(null)
 const practiceTask = ref(null)
@@ -32,11 +36,11 @@ const PACE_OPTIONS = [
   { key: 'heavier', label: '明天加一点' }
 ]
 const MASTERY_LEVELS = [
-  { key: 'unseen', label: '未学', color: '#d7d0c3', match: (v) => (v || 0) <= 0 },
-  { key: 'begin', label: '初学', color: '#e8c9a0', match: (v) => v > 0 && v < 0.25 },
-  { key: 'practice', label: '练习中', color: '#d4b15a', match: (v) => v >= 0.25 && v < 0.5 },
-  { key: 'familiar', label: '较熟', color: '#7ea37a', match: (v) => v >= 0.5 && v < 0.75 },
-  { key: 'mastered', label: '掌握', color: '#3f6f55', match: (v) => v >= 0.75 }
+  { key: 'unseen', label: '未学', color: '#d4dbe6', match: (v) => (v || 0) <= 0 },
+  { key: 'begin', label: '初学', color: '#93c5fd', match: (v) => v > 0 && v < 0.25 },
+  { key: 'practice', label: '练习中', color: '#60a5fa', match: (v) => v >= 0.25 && v < 0.5 },
+  { key: 'familiar', label: '较熟', color: '#2dd4bf', match: (v) => v >= 0.5 && v < 0.75 },
+  { key: 'mastered', label: '掌握', color: '#0f8f86', match: (v) => v >= 0.75 }
 ]
 
 const review = ref(null)
@@ -114,6 +118,15 @@ const typeGroups = computed(() => {
 })
 const masteryLevels = computed(() => {
   const items = data.value?.mastery || []
+  // 首屏不再回传全量 mastery：用 knowledge_count 估「未学」，弱项单独展示
+  if (!items.length) {
+    const total = Math.max(0, Number(data.value?.goal?.knowledge_count || 0))
+    return MASTERY_LEVELS.map((level) => ({
+      ...level,
+      count: level.key === 'unseen' ? total : 0,
+      percent: level.key === 'unseen' && total ? 100 : 0
+    }))
+  }
   const total = items.length || 1
   return MASTERY_LEVELS.map((level) => {
     const count = items.filter((item) => level.match(item.value || 0)).length
@@ -196,19 +209,50 @@ function openChange(change) {
 }
 
 async function load(goalId) {
-  loading.value = true
+  if (!store.token) {
+    loading.value = false
+    revalidating.value = false
+    return
+  }
+  const gidHint = goalId || store.currentGoalId
+  const cached = readDashCache(store.user?.id, gidHint)
+  if (cached?.data) {
+    data.value = cached.data
+    loading.value = false
+    applyReview(cached.data?.daily_review)
+    revalidating.value = true
+  } else if (!data.value) {
+    loading.value = true
+  } else {
+    revalidating.value = true
+  }
   loadError.value = ''
   try {
     data.value = await api.dashboard(goalId || undefined)
     whyMap.value = {}
     openReason.value = null
     applyReview(data.value?.daily_review)
+    const gid = goalId || store.currentGoalId || data.value?.goal?.id
+    if (gid) writeDashCache(store.user?.id, gid, data.value)
+    if (gid) {
+      setTimeout(() => {
+        loadCommitments(gid)
+        loadFatigue(gid)
+        loadDueCards(gid)
+      }, 400)
+      setTimeout(() => {
+        api.autoAdjust(gid).then((adj) => {
+          if (!adj || !data.value) return
+          data.value = { ...data.value, auto_adjust: adj }
+        }).catch(() => {})
+      }, 2500)
+    }
   } catch (e) {
-    // 刷新失败时不静默保留旧数据：记下原因，页面顶部明确提示「可能不是最新」
     loadError.value = e.message
     if (!data.value) notify(e.message, true)
   } finally {
     loading.value = false
+    revalidating.value = false
   }
 }
 
@@ -235,6 +279,8 @@ function applyReview(row) {
     next_pace: row.next_pace || 'same'
   }
 }
+
+if (_seed?.data) applyReview(_seed.data?.daily_review)
 
 async function saveReview() {
   if (!store.currentGoalId || reviewBusy.value) return
@@ -389,20 +435,20 @@ const todayFocus = computed(() => {
 watch(
   () => store.currentGoalId,
   (id) => {
+    if (!store.token) {
+      loading.value = false
+      return
+    }
     loadHealth()
-    if (id) {
-      load(id)
-      loadCommitments(id)
-      loadFatigue(id)
-      loadDueCards(id)
-    } else if (!store.goals.length) load()
+    if (id) load(id)
+    else if (!store.goals.length) load()
   },
   { immediate: true }
 )
 </script>
 
 <template>
-  <div v-if="loading" class="skeleton-page" aria-busy="true" aria-label="正在读取今日学习状态">
+  <div v-if="loading && !data" class="skeleton-page" aria-busy="true" aria-label="正在读取今日学习状态">
     <div class="skeleton skeleton-hero"></div>
     <div class="skeleton-grid">
       <div class="skeleton skeleton-card"></div>
@@ -412,23 +458,13 @@ watch(
   </div>
 
   <div v-else-if="!data?.goal" class="blank-state">
-    <div class="blank-kicker">为什么用学迹</div>
-    <h2>先设定一个考试目标，今天就开始对症学习</h2>
-    <p>刷视频难以及时检验，单独刷题又对不上正在看的课。告诉学迹你考什么、何时考、每天能学多久，它会把看课、出题、跟读和错题复盘连成每天一条路径。</p>
+    <div class="blank-kicker">开始使用</div>
+    <h2>先完成设置</h2>
+    <p>目标 → 资料 → 计划</p>
     <div class="blank-actions">
-      <router-link class="btn btn-solid" to="/plan?tab=goal">创建第一个目标</router-link>
-      <router-link class="btn" to="/plan?tab=market">直接选学科包</router-link>
+      <router-link class="btn btn-solid" to="/setup">开始设置</router-link>
+      <router-link class="btn" to="/plan?tab=goal">编辑目标</router-link>
     </div>
-    <ul class="blank-reasons">
-      <li><strong>对上弱项</strong>课和题按你的知识点和错因来匹配</li>
-      <li><strong>一条线走完</strong>看完就练，练完开口，不用切三个应用</li>
-      <li><strong>记住你的错</strong>错题会改明天的安排，落后只是顺延</li>
-    </ul>
-    <ol class="blank-steps">
-      <li><span>01</span>设定考试与每天能投入的时间</li>
-      <li><span>02</span>导入资料或选学科包，抽出知识点</li>
-      <li><span>03</span>按闭环学习：看课 → 出题 → 跟读 → 复盘</li>
-    </ol>
   </div>
 
   <div v-else class="home">
@@ -436,21 +472,19 @@ watch(
       <span>这页数据可能不是最新：{{ loadError }}</span>
       <button class="link-quiet" type="button" @click="load(store.currentGoalId)">重试</button>
     </div>
+    <div v-else-if="revalidating" class="stale-banner muted" aria-live="polite">正在同步最新进度…</div>
     <section class="lead">
       <div class="lead-copy">
-        <div class="lead-eyebrow">{{ data.goal.exam_name }} · 还剩 {{ data.goal.days_left }} 天 · 已连续 {{ data.streak || 0 }} 天</div>
+        <div class="lead-eyebrow">{{ data.goal.exam_name }} · 还剩 {{ daysLeft(data.goal.exam_date) }} 天 · 已连续 {{ data.streak || 0 }} 天</div>
         <h2 class="lead-title">
-          {{ data.user.nickname }}，还有 <em>{{ data.goal.days_left }}</em> 天
+          {{ data.user.nickname }}，还有 <em>{{ daysLeft(data.goal.exam_date) }}</em> 天
         </h2>
         <p class="lead-quote">{{ data.coach_message }}</p>
-        <p class="lead-why">{{ todayFocus }}</p>
         <div class="lead-actions">
           <router-link class="btn btn-solid" to="/plan?tab=exam">开始今日课程</router-link>
-          <button class="btn" @click="router.push('/today?tab=focus')">
-            {{ data.goal.force_mode ? '进入强制学习' : '开始专注' }}
+          <button class="btn btn-ghost" type="button" @click="router.push('/today?tab=focus')">
+            {{ data.goal.force_mode ? '强制学习' : '专注' }}
           </button>
-          <button class="link-quiet" type="button" @click="quickPlan">补充 7 天计划</button>
-          <router-link class="link-quiet" to="/plan">编辑计划</router-link>
         </div>
       </div>
       <dl class="lead-metrics">
@@ -472,96 +506,37 @@ watch(
         <div>
           <dt>近 7 天错题</dt>
           <dd>{{ data.mistake_count_7d }}</dd>
-          <small>错因触发补救</small>
+          <small>近一周</small>
         </div>
       </dl>
     </section>
 
-    <section v-if="data.loop_steps?.length" class="card">
+    <section class="card" aria-label="今日学习闭环">
       <div class="card-head">
         <div>
-          <div class="card-title">今天还差这一环</div>
-          <div class="card-sub">{{ data.next_step }}</div>
+          <div class="card-title">今天走这一条</div>
+          <div class="card-sub">{{ data.next_step || '看课 → 随堂测 → 口语/错题 → 复盘' }}</div>
         </div>
+        <router-link v-if="dueCards > 0" class="btn btn-ghost btn-sm" to="/today?tab=flashcards">
+          待复习 {{ dueCards }} 张
+        </router-link>
       </div>
       <div class="row" style="gap: 8px; flex-wrap: wrap; margin-top: 10px">
-        <span v-for="step in data.loop_steps" :key="step.key" class="tag" :class="step.done ? 'tag-review' : 'tag-pending'">
-          {{ step.label }}{{ step.done ? '已完成' : '未完成' }}
-        </span>
-      </div>
-      <div class="row" style="gap: 8px; margin-top: 12px; align-items: flex-end">
-        <div v-for="day in data.week_activity || []" :key="day.day" style="text-align: center">
-          <div :style="{ width: '18px', height: Math.max(8, day.done * 10) + 'px', background: day.done ? '#1F6B4A' : '#E7E1D6', borderRadius: '4px' }"></div>
-          <div class="small muted">{{ String(day.day).slice(5) }}</div>
-        </div>
+        <template v-if="data.loop_steps?.length">
+          <span v-for="step in data.loop_steps" :key="step.key" class="tag" :class="step.done ? 'tag-review' : 'tag-pending'">
+            {{ step.label }}{{ step.done ? ' · 已完成' : '' }}
+          </span>
+        </template>
+        <template v-else>
+          <router-link class="tag tag-pending" to="/plan?tab=exam">看课</router-link>
+          <router-link class="tag tag-pending" to="/today?tab=quiz">随堂测</router-link>
+          <router-link class="tag tag-pending" to="/today?tab=voice">口语</router-link>
+          <router-link class="tag tag-pending" to="/practice?tab=report">复盘</router-link>
+        </template>
       </div>
       <p v-if="data.weak_points?.length" class="small" style="margin-top: 10px">
-        当前较弱的知识点：{{ data.weak_points.slice(0, 3).map((item) => item.kp_name).join('、') }}
+        当前较弱：{{ data.weak_points.slice(0, 3).map((item) => item.kp_name).join('、') }}
       </p>
-      <div v-if="data.assignments?.length" class="stack" style="margin-top: 10px">
-        <div v-for="item in data.assignments" :key="item.id" class="task-reason">{{ item.hint }}</div>
-      </div>
-    </section>
-
-    <section class="demo-loop" aria-label="今日学习闭环">
-      <header class="demo-loop-head">
-        <div>
-          <h3>今天就走完这一条</h3>
-          <p>学迹要解决的是「看了、刷了，却对不上弱项」。下面四步连在一起，错的会回到明天的安排。</p>
-        </div>
-        <div class="demo-cloud">
-          <router-link v-if="dueCards > 0" class="demo-cloud-chip ok" to="/today?tab=flashcards">
-            今日待复习 {{ dueCards }} 张闪卡
-          </router-link>
-        </div>
-      </header>
-      <ol class="demo-steps">
-        <li>
-          <router-link to="/plan?tab=exam">
-            <span class="demo-idx">01</span>
-            <span class="demo-copy">
-              <strong>看课</strong>
-              <em>备考方案里课内播放本节视频</em>
-            </span>
-          </router-link>
-        </li>
-        <li>
-          <router-link to="/today?tab=quiz">
-            <span class="demo-idx">02</span>
-            <span class="demo-copy">
-              <strong>随堂测</strong>
-              <em>对着本节知识点出题，错的进入错题本</em>
-            </span>
-          </router-link>
-        </li>
-        <li>
-          <router-link to="/practice?tab=mistakes">
-            <span class="demo-idx">03</span>
-            <span class="demo-copy">
-              <strong>拍题或开口</strong>
-              <em>拍照记错题，或去口语跟读</em>
-            </span>
-          </router-link>
-        </li>
-        <li>
-          <router-link to="/today?tab=voice">
-            <span class="demo-idx">04</span>
-            <span class="demo-copy">
-              <strong>追问教练</strong>
-              <em>接着问为什么，教练会记住上一轮</em>
-            </span>
-          </router-link>
-        </li>
-        <li>
-          <router-link to="/practice?tab=report">
-            <span class="demo-idx">05</span>
-            <span class="demo-copy">
-              <strong>复盘</strong>
-              <em>看完成情况、错因和下一步</em>
-            </span>
-          </router-link>
-        </li>
-      </ol>
     </section>
 
     <section
@@ -579,7 +554,12 @@ watch(
       </router-link>
     </section>
 
-    <CoachStream :goal-id="store.currentGoalId" />
+    <details class="card">
+      <summary class="card-title" style="cursor: pointer">教练建议</summary>
+      <div style="margin-top: 12px">
+        <CoachStream :goal-id="store.currentGoalId" />
+      </div>
+    </details>
 
     <section class="home-grid">
       <div class="panel">
@@ -643,8 +623,6 @@ watch(
                     </div>
                   </dl>
                   <p v-if="whyMap[task.id].why.if_skipped" class="why-counter">{{ whyMap[task.id].why.if_skipped.summary }}</p>
-                  <p v-if="whyMap[task.id].why.if_delayed_1d" class="why-counter">{{ whyMap[task.id].why.if_delayed_1d.summary }}</p>
-                  <p class="mini-note">{{ whyMap[task.id].why.formula }}</p>
                 </template>
                 <p v-else-if="whyMap[task.id] && whyMap[task.id].error" class="mini-note">{{ whyMap[task.id].error }}</p>
               </div>
@@ -685,118 +663,10 @@ watch(
       <aside class="home-side">
         <section class="panel">
           <header class="panel-head slim">
-            <h3>今日时间分配</h3>
-            <span class="mini-note">{{ data.today_minutes }} / {{ data.goal.daily_minutes }} 分钟</span>
+            <h3>薄弱点</h3>
+            <router-link class="link-quiet" to="/diagnosis?tab=map">漏洞地图</router-link>
           </header>
-          <div v-if="!timeAlloc.length" class="empty">还没有可分配的任务。</div>
-          <ul v-else class="alloc-list">
-            <li v-for="row in timeAlloc" :key="row.type">
-              <div class="alloc-line">
-                <span>{{ row.label }}</span>
-                <strong>{{ row.done }}/{{ row.planned }}′</strong>
-              </div>
-              <div class="alloc-track">
-                <i class="alloc-planned" :style="{ width: allocWidth(row.planned) }"></i>
-                <i class="alloc-done" :style="{ width: allocWidth(row.done) }"></i>
-              </div>
-            </li>
-          </ul>
-        </section>
-
-        <section class="panel">
-          <header class="panel-head slim">
-            <h3>今日复盘</h3>
-            <span v-if="review" class="mini-note">已保存</span>
-          </header>
-          <p class="mini-note">花一分钟记下今天的状态，明天排任务时会参考。</p>
-          <div class="energy-pills">
-            <button
-              v-for="n in 5"
-              :key="n"
-              type="button"
-              :class="{ on: reviewForm.energy === n }"
-              @click="reviewForm.energy = n"
-            >{{ ENERGY_LABELS[n - 1] }}</button>
-          </div>
-          <label class="review-field">
-            今天最吃力的地方
-            <textarea v-model="reviewForm.hard_note" maxlength="500" rows="2" placeholder="比如哪一类题、哪一章卡住了"></textarea>
-          </label>
-          <label class="review-field">
-            额外学会了什么
-            <textarea v-model="reviewForm.extra_learned" maxlength="500" rows="2" placeholder="计划外的收获，可留空"></textarea>
-          </label>
-          <div class="segmented pace-seg">
-            <button
-              v-for="opt in PACE_OPTIONS"
-              :key="opt.key"
-              type="button"
-              :class="{ on: reviewForm.next_pace === opt.key }"
-              @click="reviewForm.next_pace = opt.key"
-            >{{ opt.label }}</button>
-          </div>
-          <button class="btn btn-solid btn-block" type="button" :disabled="reviewBusy" @click="saveReview">
-            {{ review ? '更新复盘' : '保存复盘' }}
-          </button>
-          <p v-if="review && review.suggestion" class="review-tip">{{ review.suggestion }}</p>
-        </section>
-
-        <section class="panel">
-          <header class="panel-head slim">
-            <h3>今日微承诺</h3>
-            <span v-if="cStats && cStats.fulfillment_rate != null" class="mini-note">
-              28 天履行率 {{ Math.round(cStats.fulfillment_rate * 100) }}%
-            </span>
-          </header>
-          <ul v-if="commitments.items.length" class="commit-list">
-            <li v-for="c in commitments.items" :key="c.id" class="commit-item" :class="'is-' + c.status">
-              <p class="commit-text">
-                <b>如果</b> {{ c.if_condition }}，<b>那么</b> {{ c.then_action }}
-              </p>
-              <div v-if="c.status === 'pending'" class="commit-actions">
-                <button class="btn btn-sm btn-solid" :disabled="commitmentBusy" @click="fulfillC(c)">做到了</button>
-                <button class="btn btn-sm btn-ghost" :disabled="commitmentBusy" @click="cancelC(c)">取消</button>
-              </div>
-              <span v-else class="commit-state">{{ COMMITMENT_STATES[c.status] }}</span>
-            </li>
-          </ul>
-          <div v-else class="empty">今天还没有承诺。挑一条教练建议，把「我要学」变成「如果—那么」。</div>
-          <div
-            v-if="cSuggestions.length && commitments.active_count < commitments.max_active"
-            class="commit-suggest"
-          >
-            <div class="mini-note">教练建议 · 挑一条就够</div>
-            <div v-for="(s, i) in cSuggestions" :key="i" class="commit-suggest-item">
-              <p>{{ s.if_condition }}，{{ s.then_action }}</p>
-              <button class="btn btn-sm" :disabled="commitmentBusy" @click="adopt(s)">采纳</button>
-            </div>
-          </div>
-          <p v-else-if="commitments.active_count >= commitments.max_active" class="mini-note">
-            已有 {{ commitments.active_count }} 条待履行承诺——微承诺贵精不贵多，先完成一条。
-          </p>
-        </section>
-
-        <section class="panel">
-          <header class="panel-head slim">
-            <h3>掌握进度</h3>
-            <router-link class="link-quiet" to="/knowledge?tab=map">知识地图 →</router-link>
-          </header>
-          <div v-if="(data.mastery || []).length" class="level-stack">
-            <div class="level-bar">
-              <i
-                v-for="level in masteryLevels"
-                :key="level.key"
-                :style="{ width: level.percent + '%', background: level.color }"
-                :title="level.label + ' ' + level.count"
-              ></i>
-            </div>
-            <ul class="level-legend">
-              <li v-for="level in masteryLevels" :key="level.key">
-                <i :style="{ background: level.color }"></i>{{ level.label }} {{ level.count }}
-              </li>
-            </ul>
-          </div>
-          <div v-if="!weakPoints.length" class="empty">暂无掌握度数据。</div>
+          <div v-if="!weakPoints.length" class="empty">暂无数据</div>
           <ul v-else class="rank-list">
             <li v-for="point in weakPoints" :key="point.kp_id" @click="openPoint(point)">
               <div class="rank-line">
@@ -808,31 +678,57 @@ watch(
           </ul>
         </section>
 
-        <section class="panel">
-          <header class="panel-head slim">
-            <h3>学习节奏</h3>
-            <span class="mini-note">{{ data.streak }} 天连续</span>
-          </header>
-          <dl class="fact-list" v-if="rhythm">
-            <div><dt>常学时段</dt><dd>{{ (rhythm.peak_hours || []).join('、') || '尚未形成' }}</dd></div>
-            <div><dt>平均拖延</dt><dd>{{ rhythm.avg_delay_days }} 天</dd></div>
-            <div><dt>近 28 天完成率</dt><dd>{{ Math.round((rhythm.completion_rate || 0) * 100) }}%</dd></div>
-          </dl>
-          <div v-else class="empty">再积累几天数据就能看出节奏。</div>
-        </section>
-
-        <section class="panel">
-          <header class="panel-head slim">
-            <h3>最近调整</h3>
-            <router-link class="link-quiet" to="/plan">记录 →</router-link>
-          </header>
-          <div v-if="!changes.length" class="empty">暂未发生重排。</div>
-          <ul v-else class="note-list">
-            <li v-for="change in changes" :key="change.id || change.detail" @click="openChange(change)">
-              {{ change.detail }}
-            </li>
-          </ul>
-        </section>
+        <details class="panel">
+          <summary class="panel-head slim more-summary">
+            <h3>更多</h3>
+            <span class="mini-note">时间 · 复盘 · 节奏</span>
+          </summary>
+          <div class="stack more-body">
+            <div>
+              <div class="mini-note">时间分配 · {{ data.today_minutes }}/{{ data.goal.daily_minutes }}′</div>
+              <ul v-if="timeAlloc.length" class="alloc-list">
+                <li v-for="row in timeAlloc" :key="row.type">
+                  <div class="alloc-line">
+                    <span>{{ row.label }}</span>
+                    <strong>{{ row.done }}/{{ row.planned }}′</strong>
+                  </div>
+                  <div class="alloc-track">
+                    <i class="alloc-planned" :style="{ width: allocWidth(row.planned) }"></i>
+                    <i class="alloc-done" :style="{ width: allocWidth(row.done) }"></i>
+                  </div>
+                </li>
+              </ul>
+            </div>
+            <div>
+              <div class="mini-note">今日复盘</div>
+              <div class="energy-pills">
+                <button
+                  v-for="n in 5"
+                  :key="n"
+                  type="button"
+                  :class="{ on: reviewForm.energy === n }"
+                  @click="reviewForm.energy = n"
+                >{{ ENERGY_LABELS[n - 1] }}</button>
+              </div>
+              <label class="review-field">
+                最吃力的地方
+                <textarea v-model="reviewForm.hard_note" maxlength="500" rows="2" placeholder="可留空"></textarea>
+              </label>
+              <button class="btn btn-solid btn-block" type="button" :disabled="reviewBusy" @click="saveReview">
+                {{ review ? '更新复盘' : '保存复盘' }}
+              </button>
+            </div>
+            <dl class="fact-list" v-if="rhythm">
+              <div><dt>常学时段</dt><dd>{{ (rhythm.peak_hours || []).join('、') || '—' }}</dd></div>
+              <div><dt>28 天完成率</dt><dd>{{ Math.round((rhythm.completion_rate || 0) * 100) }}%</dd></div>
+            </dl>
+            <ul v-if="changes.length" class="note-list">
+              <li v-for="change in changes" :key="change.id || change.detail" @click="openChange(change)">
+                {{ change.detail }}
+              </li>
+            </ul>
+          </div>
+        </details>
       </aside>
     </section>
 
@@ -866,12 +762,26 @@ watch(
   margin: 16px 0 0;
   padding: 14px 18px;
   border-radius: 14px;
-  background: #f7f4ec;
-  border: 1px solid #e6dfd0;
+  background: var(--amber-soft, #fff4dc);
+  border: 1px solid color-mix(in srgb, var(--amber, #c67c08) 28%, white);
 }
 .fatigue-banner.urgent {
-  background: #f8eee8;
-  border-color: #e8cfc2;
+  background: var(--crimson-soft, #fde8eb);
+  border-color: color-mix(in srgb, var(--danger, #d12b2b) 28%, white);
+}
+.more-summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.more-summary::-webkit-details-marker {
+  display: none;
+}
+.more-body {
+  margin-top: 12px;
 }
 .fatigue-banner p {
   margin: 4px 0 0;
@@ -946,7 +856,7 @@ watch(
   height: 8px;
   margin-top: 6px;
   border-radius: 99px;
-  background: #efe8db;
+  background: var(--surface-2, #f7f8fb);
   overflow: hidden;
 }
 .alloc-track i {
@@ -957,10 +867,10 @@ watch(
   border-radius: 99px;
 }
 .alloc-planned {
-  background: #d8c7a5;
+  background: var(--line, #e3e8f0);
 }
 .alloc-done {
-  background: #3f6f55;
+  background: var(--teal, #0f8f86);
 }
 .energy-pills {
   display: flex;
@@ -969,17 +879,19 @@ watch(
   margin: 10px 0 12px;
 }
 .energy-pills button {
-  border: 1px solid #e6dfd0;
-  background: #fff;
+  border: 1px solid var(--line, #e3e8f0);
+  background: var(--surface, #fff);
+  color: var(--ink-2, #2a364a);
   border-radius: 999px;
-  padding: 4px 10px;
+  padding: 8px 12px;
+  min-height: 36px;
   font-size: 12px;
   cursor: pointer;
 }
 .energy-pills button.on {
-  background: #2d3a31;
-  color: #f7f4ec;
-  border-color: #2d3a31;
+  background: var(--brand, #1e4fd8);
+  color: #fff;
+  border-color: var(--brand, #1e4fd8);
 }
 .review-field {
   display: flex;
@@ -987,17 +899,18 @@ watch(
   gap: 6px;
   margin: 0 0 10px;
   font-size: 12px;
-  opacity: 0.9;
+  color: var(--muted, #5c6b82);
 }
 .review-field textarea {
   width: 100%;
   resize: vertical;
   min-height: 56px;
-  border: 1px solid #e6dfd0;
+  border: 1px solid var(--line, #e3e8f0);
   border-radius: 10px;
   padding: 8px 10px;
   font: inherit;
-  background: #fffdf8;
+  background: var(--surface, #fff);
+  color: var(--ink, #0e1526);
 }
 .pace-seg {
   margin: 0 0 12px;
@@ -1015,7 +928,7 @@ watch(
   height: 10px;
   border-radius: 99px;
   overflow: hidden;
-  background: #efe8db;
+  background: var(--surface-2, #f7f8fb);
 }
 .level-bar i {
   display: block;
@@ -1137,6 +1050,12 @@ watch(
   }
   .demo-loop-head {
     flex-direction: column;
+  }
+  .home-grid {
+    grid-template-columns: 1fr;
+  }
+  .lead-actions .btn {
+    min-height: 44px;
   }
 }
 </style>

@@ -1,21 +1,23 @@
 import json
+import threading
 from datetime import date, datetime, timedelta
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from ..agents.coach import coach_message
+from ..agents.coach import _rule_message
 from ..agents.skills import list_skills
 from ..cache import cache
 from ..config import settings
-from ..database import get_db
+from ..database import SessionLocal, get_db
 from ..deps import get_current_user, get_user_goal
 from ..models import DailyReview, Goal, KnowledgePoint, Mastery, Mistake, ReplanLog, Task, User
 from ..schemas import (
     AssignmentBrief,
     AutoAdjustOut,
+    DailyReviewIn,
     DailyReviewOut,
     DashboardOut,
     GoalOut,
@@ -27,16 +29,23 @@ from ..schemas import (
     TodayDigestOut,
     UserOut,
     WeekMarkOut,
-    DailyReviewIn,
 )
-from ..services.auto_schedule import auto_adjust_today
 from ..services.planner import task_to_dict
 from ..services.practice_loop import ensure_assignment_tasks, loop_status
 from ..services.rhythm import build_rhythm
 from ..services.rules import calc_streak, days_left
-from .goals import build_goal_out
 
 router = APIRouter(tags=["首页与元信息"])
+
+
+def _loop_fields(status: dict) -> dict:
+    return {
+        "loop_steps": [LoopStepOut(**item) for item in status.get("loop_steps") or []],
+        "week_activity": [WeekMarkOut(**item) for item in status.get("week_activity") or []],
+        "next_step": status.get("next_step") or "",
+        "today_digest": TodayDigestOut(**status["today_digest"]) if status.get("today_digest") else None,
+        "assignments": [AssignmentBrief(**item) for item in status.get("assignments") or []],
+    }
 
 def _review_suggestion(
     energy: int,
@@ -107,16 +116,6 @@ def _today_review(db: Session, user_id: int, goal_id: int, day_value: date):
 
 
 
-def _loop_fields(status: dict) -> dict:
-    return {
-        "loop_steps": [LoopStepOut(**item) for item in status.get("loop_steps") or []],
-        "week_activity": [WeekMarkOut(**item) for item in status.get("week_activity") or []],
-        "next_step": status.get("next_step") or "",
-        "today_digest": TodayDigestOut(**status["today_digest"]) if status.get("today_digest") else None,
-        "assignments": [AssignmentBrief(**item) for item in status.get("assignments") or []],
-    }
-
-
 def _recent_changes(db: Session, user_id: int, goal_id: int) -> List[ReplanChange]:
     log = db.scalar(
         select(ReplanLog)
@@ -166,24 +165,56 @@ async def dashboard(
             server_date=today,
         )
 
-    ensure_assignment_tasks(db, user, goal, today)
-    # 剩余时间不足、任务逾期或今天为空时，系统自动调整，用户无需手动点重排
+    # 华为云 DCS SWR：软 90s / 硬 600s；写路径 invalidate_dashboard 递增版本即时失效
+    dash_cache_key = (
+        f"dashboard:v5:{user.id}:{goal.id}:{today.isoformat()}:{cache.dashboard_version(user.id)}"
+    )
+    cached_dash, fresh = cache.get_swr(dash_cache_key)
+    if cached_dash is not None:
+        try:
+            out = DashboardOut(**cached_dash)
+            if not fresh:
+                _schedule_dashboard_refresh(user.id, goal.id, today, dash_cache_key)
+            return out
+        except Exception:
+            pass
+
+    payload = _build_dashboard_payload(db, user, goal, today)
     try:
-        auto_adjust = AutoAdjustOut(**auto_adjust_today(db, user, goal, today))
-    except Exception:
-        db.rollback()
-        auto_adjust = AutoAdjustOut(
-            days_left=days_left(goal.exam_date, today),
-            force_mode=bool(goal.force_mode),
+        cache.set_swr(
+            dash_cache_key,
+            payload.model_dump(mode="json"),
+            soft_ttl=90,
+            hard_ttl=600,
         )
+    except Exception:
+        pass
+    return payload
+
+
+def _build_dashboard_payload(db: Session, user: User, goal: Goal, today: date) -> DashboardOut:
+    """同步组装总览（规则教练文案，不调 LLM），供请求线程与后台回源共用。"""
+    ensure_assignment_tasks(db, user, goal, today)
+    remain_preview = days_left(goal.exam_date, today)
+    auto_adjust = AutoAdjustOut(
+        days_left=remain_preview,
+        force_mode=bool(goal.force_mode),
+        sprint_mode=remain_preview <= 7,
+    )
 
     points = db.scalars(select(KnowledgePoint).where(KnowledgePoint.goal_id == goal.id)).all()
     point_map = {point.id: point for point in points}
-    mastery_rows = db.scalars(
-        select(Mastery).where(Mastery.user_id == user.id, Mastery.kp_id.in_([p.id for p in points] or [0]))
-    ).all()
+    mastery_rows = (
+        db.scalars(
+            select(Mastery).where(
+                Mastery.user_id == user.id,
+                Mastery.kp_id.in_(list(point_map.keys())),
+            )
+        ).all()
+        if point_map
+        else []
+    )
     mastery_map = {row.kp_id: row for row in mastery_rows}
-
     mastery_items = [
         MasteryOut(
             kp_id=point.id,
@@ -224,13 +255,16 @@ async def dashboard(
         .order_by(Mistake.created_at.desc())
         .limit(5)
     ).all()
-    mistake_count = db.scalar(
-        select(func.count(Mistake.id)).where(
-            Mistake.user_id == user.id,
-            Mistake.goal_id == goal.id,
-            Mistake.created_at >= since,
+    mistake_count = (
+        db.scalar(
+            select(func.count(Mistake.id)).where(
+                Mistake.user_id == user.id,
+                Mistake.goal_id == goal.id,
+                Mistake.created_at >= since,
+            )
         )
-    ) or 0
+        or 0
+    )
     recent_mistakes = [
         MistakeOut(
             id=row.id,
@@ -241,6 +275,7 @@ async def dashboard(
             category_label=row.category_label,
             suggestion=row.suggestion,
             source=row.source,
+            image_url=row.image_url,
             created_at=row.created_at,
             kp_id=row.kp_id,
             kp_name=point_map.get(row.kp_id).name if row.kp_id and row.kp_id in point_map else None,
@@ -249,34 +284,91 @@ async def dashboard(
     ]
 
     remain = days_left(goal.exam_date, today)
-    cache_key = f"coach:{user.id}:{goal.id}:{today.isoformat()}:{len(tasks)}:{len([t for t in tasks if t.status == 'done'])}"
+    done_today = sum(1 for task in tasks if task.status == "done")
+    cache_key = f"coach:{user.id}:{goal.id}:{today.isoformat()}:{len(tasks)}:{done_today}"
     cached = cache.get_json(cache_key)
     if cached:
         coach_text = cached.get("text", "")
     else:
-        coach_text = await coach_message(
-            user, goal, tasks, streak, mistake_count, remain
-        )
+        # 首屏不走大模型；与 use_llm=False 的 coach_message 等价
+        coach_text = _rule_message(user, goal, tasks, streak, int(mistake_count), remain)
         cache.set_json(cache_key, {"text": coach_text}, ttl=600)
+
+    task_agg = db.execute(
+        select(
+            func.count(Task.id),
+            func.coalesce(func.sum(case((Task.status == "done", 1), else_=0)), 0),
+        ).where(Task.user_id == user.id, Task.goal_id == goal.id)
+    ).one()
+    total_tasks = int(task_agg[0] or 0)
+    done_tasks = int(task_agg[1] or 0)
+    avg_mastery = (
+        round(sum(row.value for row in mastery_rows) / len(mastery_rows), 3)
+        if mastery_rows
+        else 0.0
+    )
+    goal_out = GoalOut(
+        id=goal.id,
+        exam_name=goal.exam_name,
+        exam_date=goal.exam_date,
+        daily_minutes=goal.daily_minutes,
+        force_mode=bool(goal.force_mode),
+        min_daily_minutes=goal.min_daily_minutes,
+        camera_required=bool(goal.camera_required),
+        created_at=goal.created_at,
+        days_left=remain,
+        knowledge_count=len(points),
+        avg_mastery=avg_mastery,
+        completed_rate=round(done_tasks / total_tasks, 3) if total_tasks else 0.0,
+    )
 
     return DashboardOut(
         user=UserOut.model_validate(user),
-        goal=build_goal_out(db, user.id, goal),
+        goal=goal_out,
         today_tasks=today_tasks,
         today_minutes=today_minutes,
         streak=streak,
         mastery=mastery_items,
         weak_points=weak_points,
-        mistake_count_7d=mistake_count,
+        mistake_count_7d=int(mistake_count),
         recent_mistakes=recent_mistakes,
         coach_message=coach_text,
         latest_changes=_recent_changes(db, user.id, goal.id),
         rhythm=RhythmOut(**build_rhythm(db, user.id, goal.id, today=today)),
         auto_adjust=auto_adjust,
         daily_review=_today_review(db, user.id, goal.id, today),
-        **_loop_fields(loop_status(db, user, goal, today)),
+        **_loop_fields(loop_status(db, user, goal, today, ensure_assignments=False)),
         server_date=today,
     )
+
+
+def _schedule_dashboard_refresh(
+    user_id: int, goal_id: int, today: date, dash_cache_key: str
+) -> None:
+    """软过期后单飞回源，写回华为云 DCS，不挡当前请求。"""
+    if not cache.try_lock(f"refresh:{dash_cache_key}", ttl=25):
+        return
+
+    def _run() -> None:
+        db = SessionLocal()
+        try:
+            user = db.get(User, user_id)
+            goal = db.get(Goal, goal_id)
+            if not user or not goal:
+                return
+            payload = _build_dashboard_payload(db, user, goal, today)
+            cache.set_swr(
+                dash_cache_key,
+                payload.model_dump(mode="json"),
+                soft_ttl=90,
+                hard_ttl=600,
+            )
+        except Exception:
+            pass
+        finally:
+            db.close()
+
+    threading.Thread(target=_run, daemon=True).start()
 
 
 @router.get("/goals/{goal_id}/rhythm", response_model=RhythmOut)
@@ -335,6 +427,7 @@ def upsert_daily_review(
     row.updated_at = now
     db.commit()
     db.refresh(row)
+    cache.invalidate_dashboard(user.id, goal.id)
     return _daily_review_out(db, row)
 
 

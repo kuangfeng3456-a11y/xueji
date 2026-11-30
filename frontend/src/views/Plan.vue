@@ -2,14 +2,17 @@
 import { computed, ref, watch } from 'vue'
 import { api } from '../api'
 import { store, notify } from '../store'
+import { readPlanTasks, writePlanTasks } from '../dashCache'
 import { confirmAction } from '../confirm'
 import AppSelect from '../components/AppSelect.vue'
 import TaskCard from '../components/TaskCard.vue'
 import DetailModal from '../components/DetailModal.vue'
 import TaskPracticeModal from '../components/TaskPracticeModal.vue'
+import EmptyGuide from '../components/EmptyGuide.vue'
 
-const tasks = ref([])
-const loading = ref(true)
+const _seedTasks = readPlanTasks(store.user?.id, store.currentGoalId)
+const tasks = ref(_seedTasks?.data || [])
+const loading = ref(!tasks.value.length)
 const showAllDays = ref(false)
 const busy = ref(false)
 const days = ref(7)
@@ -92,12 +95,21 @@ async function load() {
     loading.value = false
     return
   }
-  loading.value = true
+  const cached = readPlanTasks(store.user?.id, store.currentGoalId)
+  if (cached?.data?.length) {
+    tasks.value = cached.data
+    loading.value = false
+  } else if (!tasks.value.length) {
+    loading.value = true
+  }
   try {
-    tasks.value = await api.tasks(store.currentGoalId)
-    await loadPreview()
+    const next = await api.tasks(store.currentGoalId)
+    tasks.value = next || []
+    writePlanTasks(store.user?.id, store.currentGoalId, tasks.value)
+    // 收益密度预览不在排期列表上，不能挡住「正在加载计划」
+    loadPreview()
   } catch (e) {
-    notify(e.message, true)
+    if (!tasks.value.length) notify(e.message, true)
   } finally {
     loading.value = false
   }
@@ -239,9 +251,7 @@ watch(() => store.currentGoalId, load, { immediate: true })
 
 <template>
   <div class="plan-root">
-    <div v-if="!store.currentGoalId" class="empty">
-      还没有考试目标。请先到 <router-link class="link-btn" to="/goal">目标与资料</router-link> 创建一个。
-    </div>
+    <EmptyGuide v-if="!store.currentGoalId" title="还没有考试目标" message="设好目标并导入知识点后，再生成每日排期。" />
 
     <div v-else class="stack">
       <div class="card">
@@ -282,9 +292,11 @@ watch(() => store.currentGoalId, load, { immediate: true })
         <span class="small muted">共 {{ filtered.length }} 个任务</span>
       </div>
 
-      <div v-if="loading" class="empty">正在加载计划...</div>
+      <div v-if="loading && !groups.length" class="empty">正在加载计划...</div>
       <div v-else-if="!groups.length" class="empty">
-        还没有任务。选择天数后点击「生成计划」。
+        还没有任务。选择天数后点击上方「生成计划」，或先到
+        <router-link class="link-btn" to="/setup">首启设置</router-link>
+        导入知识点。
       </div>
 
       <div v-else class="stack">

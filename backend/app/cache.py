@@ -1,7 +1,8 @@
 import json
+import random
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 from .config import settings
 
@@ -59,7 +60,7 @@ class Cache:
                     settings.REDIS_URL,
                     decode_responses=True,
                     socket_connect_timeout=3,
-                    socket_timeout=3,
+                    socket_timeout=0.8,
                     health_check_interval=30,
                     **ssl_options,
                 )
@@ -95,14 +96,15 @@ class Cache:
             return {"backend": "redis", "version": "", "used_memory_human": "", "connected_clients": 0}
 
     def get_json(self, key: str) -> Optional[Any]:
-        raw = None
-        if self._redis is not None:
+        # 本进程内存优先。公网 DCS 往返常常超过 1 秒，不能挡在首屏前面。
+        raw = self._fallback.get(key)
+        if raw is None and self._redis is not None:
             try:
                 raw = self._redis.get(key)
             except Exception:
                 raw = None
-        if raw is None:
-            raw = self._fallback.get(key)
+            if raw is not None:
+                self._fallback.set(key, raw, ttl=600)
         if raw is None:
             return None
         try:
@@ -112,12 +114,63 @@ class Cache:
 
     def set_json(self, key: str, value: Any, ttl: int = 300) -> None:
         raw = json.dumps(value, ensure_ascii=False)
-        if self._redis is not None:
+        # 本机 L1 与 DCS 同步 TTL，避免 45s 级短缓存反复打公网 RDS
+        self._fallback.set(key, raw, ttl)
+        if self._redis is None:
+            return
+        client = self._redis
+
+        def _write() -> None:
             try:
-                self._redis.setex(key, ttl, raw)
+                client.setex(key, ttl, raw)
             except Exception:
                 pass
-        self._fallback.set(key, raw, ttl)
+
+        threading.Thread(target=_write, daemon=True).start()
+
+    def get_swr(self, key: str) -> Tuple[Optional[Any], bool]:
+        """华为云 DCS Cache-Aside + SWR：返回 (value, is_fresh)。
+
+        信封 {"v": payload, "fresh_until": unix}；硬 TTL 更长，软过期后仍可立刻返回旧值。
+        """
+        entry = self.get_json(key)
+        if entry is None:
+            return None, False
+        if isinstance(entry, dict) and "v" in entry and "fresh_until" in entry:
+            try:
+                fresh = time.time() < float(entry["fresh_until"])
+            except (TypeError, ValueError):
+                fresh = False
+            return entry.get("v"), fresh
+        # 兼容旧版纯 payload
+        return entry, True
+
+    def set_swr(
+        self,
+        key: str,
+        value: Any,
+        soft_ttl: int = 90,
+        hard_ttl: int = 600,
+    ) -> None:
+        """写入 SWR 信封；TTL 加抖动，降低华为云社区提到的缓存雪崩。"""
+        soft = max(15, soft_ttl + random.randint(0, 20))
+        hard = max(soft + 30, hard_ttl + random.randint(0, 60))
+        envelope = {"v": value, "fresh_until": time.time() + soft}
+        self.set_json(key, envelope, ttl=hard)
+
+    def try_lock(self, key: str, ttl: int = 15) -> bool:
+        """单飞锁：软过期后台回源时只放一个重建，防击穿 RDS。"""
+        lock_key = f"lock:{key}"
+        if self._redis is not None:
+            try:
+                return bool(self._redis.set(lock_key, "1", nx=True, ex=ttl))
+            except Exception:
+                pass
+        # 内存兜底
+        if self._fallback.get(lock_key) is not None:
+            return False
+        self._fallback.set(lock_key, "1", ttl=ttl)
+        return True
 
     def delete(self, key: str) -> None:
         if self._redis is not None:
@@ -137,6 +190,19 @@ class Cache:
             except Exception:
                 pass
         return self._fallback.incr(key, ttl)
+
+    def dashboard_version(self, user_id: int) -> int:
+        value = self.get_json(f"dash_ver:{user_id}")
+        try:
+            return int(value or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def invalidate_dashboard(self, user_id: int, goal_id: Optional[int] = None) -> None:
+        # 版本号递增即可让 dashboard:v4:…:ver 全部失效；不必精确删旧 key
+        self.incr(f"dash_ver:{user_id}", ttl=86400)
+        if goal_id is not None:
+            self.delete(f"dashboard:{user_id}:{goal_id}")
 
 
 cache = Cache()

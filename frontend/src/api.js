@@ -1,3 +1,5 @@
+import { logout as clearStoreSession } from './store'
+
 const API_BASE =
   (typeof window !== 'undefined' && window.__XUEJI_API_BASE__) || '/api'
 
@@ -31,8 +33,9 @@ function authToken() {
 }
 
 function clearExpiredSession() {
-  localStorage.removeItem('xueji_session')
-  sessionStorage.removeItem('xueji_session')
+  // 必须同步清掉内存里的 store.token，否则路由守卫会因「仍有 token」
+  // 把 /login 立刻踢回 /today，页面表现为白屏或空壳。
+  clearStoreSession()
   if (!location.hash.includes('/login')) location.hash = '#/login'
 }
 
@@ -110,31 +113,177 @@ async function responseError(response, fallback) {
   return message
 }
 
-async function request(path, options = {}) {
-  const opts = { method: options.method || 'GET', headers: { ...(options.headers || {}) } }
-  if (options.timeout) opts.timeout = options.timeout
-  if (options.signal) opts.signal = options.signal
-  if (options.body instanceof FormData) {
-    opts.body = options.body
-  } else if (options.body !== undefined) {
-    opts.headers['Content-Type'] = 'application/json'
-    opts.body = JSON.stringify(options.body)
-  }
+/** 相同 GET 在途合并，避免进页连打 goals/dashboard 把公网 RDS 打爆。 */
+const inflightGet = new Map()
 
-  const resp = await apiFetch(path, opts)
+const GET_SOFT_MS = 45 * 1000
+const GET_HARD_MS = 30 * 60 * 1000
+const getMemory = new Map()
+const getRefreshing = new Set()
 
-  if (!resp.ok) {
-    throw new Error(await responseError(resp, `请求失败（${resp.status}）`))
-  }
-
-  if (resp.status === 204) return null
-  const text = await resp.text()
-  if (!text) return null
+function sessionScope() {
   try {
-    return JSON.parse(text)
-  } catch (error) {
-    throw new Error('服务返回了无法识别的数据，请稍后重试')
+    const raw = localStorage.getItem('xueji_session') || sessionStorage.getItem('xueji_session')
+    const parsed = raw ? JSON.parse(raw) : {}
+    return String(parsed.user?.id || '0')
+  } catch (e) {
+    return '0'
   }
+}
+
+function getCacheStorageKey(path) {
+  return `xueji_get_${sessionScope()}_${path}`
+}
+
+function cacheablePath(path) {
+  const route = String(path || '')
+  if (route.includes('/stream') || route.includes('/export') || route.includes('/media')) return false
+  return true
+}
+
+function isCacheableGet(path, options) {
+  if (!options || options.skipCache || options.signal) return false
+  return cacheablePath(path)
+}
+
+function invalidatesReads(path) {
+  const route = String(path || '')
+  // 专注心跳、抽帧每十几秒一次，不能把全部页面的缓存清掉
+  if (route.includes('/presence') || route.includes('/vision')) return false
+  return true
+}
+
+function readGetCache(path) {
+  const key = getCacheStorageKey(path)
+  const now = Date.now()
+  const mem = getMemory.get(key)
+  if (mem && now - mem.at <= GET_HARD_MS) {
+    return { data: mem.data, fresh: now - mem.at <= GET_SOFT_MS }
+  }
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || parsed.at == null || now - parsed.at > GET_HARD_MS) return null
+    getMemory.set(key, { at: parsed.at, data: parsed.data })
+    return { data: parsed.data, fresh: now - parsed.at <= GET_SOFT_MS }
+  } catch (e) {
+    return null
+  }
+}
+
+function writeGetCache(path, data) {
+  const key = getCacheStorageKey(path)
+  const entry = { at: Date.now(), data }
+  getMemory.set(key, entry)
+  if (getMemory.size > 80) {
+    const oldest = getMemory.keys().next().value
+    getMemory.delete(oldest)
+  }
+  try {
+    const raw = JSON.stringify(entry)
+    if (raw.length <= 120000) localStorage.setItem(key, raw)
+  } catch (e) {
+    /* 配额不足时只留内存 */
+  }
+}
+
+export function clearGetCache() {
+  getMemory.clear()
+  getRefreshing.clear()
+  try {
+    const drop = []
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i)
+      if (key && (key.startsWith('xueji_get_') || key.startsWith('xueji_dash') || key.startsWith('xueji_tasks'))) {
+        drop.push(key)
+      }
+    }
+    drop.forEach((key) => localStorage.removeItem(key))
+  } catch (e) {
+    /* ignore */
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('xueji:logout', () => clearGetCache())
+}
+
+function cloneData(data) {
+  if (data == null || typeof data !== 'object') return data
+  try {
+    return structuredClone(data)
+  } catch (e) {
+    return data
+  }
+}
+
+function refreshGet(path, options) {
+  if (getRefreshing.has(path)) return
+  getRefreshing.add(path)
+  request(path, { ...(options || {}), method: 'GET', skipCache: true })
+    .catch(() => {})
+    .finally(() => getRefreshing.delete(path))
+}
+
+async function request(path, options = {}) {
+  const method = (options.method || 'GET').toUpperCase()
+  const cacheable = method === 'GET' && isCacheableGet(path, options)
+  if (cacheable) {
+    const hit = readGetCache(path)
+    if (hit) {
+      if (!hit.fresh) refreshGet(path, options)
+      return cloneData(hit.data)
+    }
+  }
+  const dedupeKey = method === 'GET' && !options.signal ? `${method} ${path}` : ''
+  if (dedupeKey && inflightGet.has(dedupeKey)) {
+    return inflightGet.get(dedupeKey)
+  }
+
+  const run = (async () => {
+    const opts = { method, headers: { ...(options.headers || {}) } }
+    if (options.timeout) opts.timeout = options.timeout
+    if (options.signal) opts.signal = options.signal
+    if (options.body instanceof FormData) {
+      opts.body = options.body
+    } else if (options.body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json'
+      opts.body = JSON.stringify(options.body)
+    }
+
+    const resp = await apiFetch(path, opts)
+
+    if (!resp.ok) {
+      throw new Error(await responseError(resp, `请求失败（${resp.status}）`))
+    }
+
+    if (resp.status === 204) {
+      if (method !== 'GET' && invalidatesReads(path)) clearGetCache()
+      return null
+    }
+    const text = await resp.text()
+    if (!text) {
+      if (method !== 'GET' && invalidatesReads(path)) clearGetCache()
+      return null
+    }
+    try {
+      const data = JSON.parse(text)
+      if (method === 'GET' && cacheablePath(path)) writeGetCache(path, data)
+      if (method !== 'GET' && invalidatesReads(path)) clearGetCache()
+      return data
+    } catch (error) {
+      throw new Error('服务返回了无法识别的数据，请稍后重试')
+    }
+  })()
+
+  if (dedupeKey) {
+    inflightGet.set(dedupeKey, run)
+    run.finally(() => {
+      if (inflightGet.get(dedupeKey) === run) inflightGet.delete(dedupeKey)
+    })
+  }
+  return run
 }
 
 async function downloadFile(path, filename) {
@@ -198,7 +347,10 @@ export const api = {
   createKnowledgePoint: (goalId, body) => request(`/goals/${goalId}/knowledge-points`, { method: 'POST', body }),
   deleteKnowledgePoint: (goalId, kpId) =>
     request(`/goals/${goalId}/knowledge-points/${kpId}`, { method: 'DELETE' }),
-  importText: (goalId, body) => request(`/goals/${goalId}/materials/text`, { method: 'POST', body }),
+  previewKnowledge: (goalId, body) =>
+    request(`/goals/${goalId}/materials/preview`, { method: 'POST', body, timeout: 20000 }),
+  importText: (goalId, body) =>
+    request(`/goals/${goalId}/materials/text`, { method: 'POST', body, timeout: 60000 }),
   importFile: (goalId, formData) =>
     request(`/goals/${goalId}/materials/upload`, { method: 'POST', body: formData, timeout: 60000 }),
   materials: (goalId) => request(`/goals/${goalId}/materials`),
@@ -264,11 +416,25 @@ export const api = {
   uploadFocusSnapshot: (id, formData) =>
     request(`/focus/${id}/snapshot`, { method: 'POST', body: formData }),
   focusPresence: (id, body) => request(`/focus/${id}/presence`, { method: 'POST', body }),
+  visionStatus: () => request('/focus/vision/status'),
+  visionPreview: (formData) =>
+    request('/focus/vision/preview', {
+      method: 'POST',
+      body: formData,
+      timeout: LONG_TIMEOUT
+    }),
+  focusVision: (id, formData, record = true) =>
+    request(`/focus/${id}/vision?record=${record ? 'true' : 'false'}`, {
+      method: 'POST',
+      body: formData,
+      timeout: LONG_TIMEOUT
+    }),
   finishFocus: (id, body) => request(`/focus/${id}/finish`, { method: 'POST', body }),
   abortFocus: (id, reason) => request(`/focus/${id}/abort`, { method: 'POST', body: { reason } }),
   violations: (goalId) => request(`/goals/${goalId}/violations`),
   focusHistory: (goalId) => request(`/focus/history?goal_id=${goalId}`),
   insights: (goalId) => request(`/goals/${goalId}/insights`),
+  dataStatus: (goalId) => request(`/goals/${goalId}/data-status`),
   forecast: (goalId, dailyMinutes) =>
     request(`/goals/${goalId}/forecast${dailyMinutes ? `?daily_minutes=${dailyMinutes}` : ''}`),
   applyForecast: (goalId, dailyMinutes) =>
@@ -495,14 +661,15 @@ export const api = {
   immuneProfile: (goalId) => request(`/teaching/immune/profile?goal_id=${goalId}`),
 
   // ===== 备考方案：阶段划分 + 每日三段课表 + 真实视频课程 + 阶段模考 =====
-  examPrepPlan: (goalId) => request(`/goals/${goalId}/exam-prep`),
+  examPrepPlan: (goalId) => request(`/goals/${goalId}/exam-prep`, { timeout: LONG_TIMEOUT }),
   examPrepRebuild: (goalId) =>
     request(`/goals/${goalId}/exam-prep/build`, {
       method: 'POST',
       body: { regenerate: true },
       timeout: LONG_TIMEOUT
     }),
-  examPrepDay: (goalId, dayIndex) => request(`/goals/${goalId}/exam-prep/day/${dayIndex}`),
+  examPrepDay: (goalId, dayIndex) =>
+    request(`/goals/${goalId}/exam-prep/day/${dayIndex}`, { timeout: LONG_TIMEOUT }),
   examPrepStageExam: (goalId, stageId, count = 6) =>
     request(`/goals/${goalId}/exam-prep/stage-exam`, {
       method: 'POST',

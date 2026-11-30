@@ -1,11 +1,19 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { SECTIONS, sectionByKey, tabAudience, visibleTabs } from '../sections'
+import { SECTIONS, sectionByKey, tabAudience, visibleTabs, prefetchTab, prefetchTodayTabs } from '../sections'
 import { store } from '../store'
 
 const route = useRoute()
 const router = useRouter()
+const moreOpen = ref(false)
+
+onMounted(() => {
+  if (section.value.key === 'today') {
+    const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 400))
+    idle(() => prefetchTodayTabs())
+  }
+})
 
 const section = computed(() => sectionByKey(route.meta.section) || SECTIONS[0])
 
@@ -13,7 +21,7 @@ const section = computed(() => sectionByKey(route.meta.section) || SECTIONS[0])
 const showInternal = computed(() => Boolean(store.user?.is_superadmin))
 const showCampus = computed(() => Boolean(store.user?.campus_access))
 
-const navTabs = computed(() => {
+const allNavTabs = computed(() => {
   const tabs = visibleTabs(section.value, showInternal.value, showCampus.value)
   const current = section.value.tabs.find((item) => item.key === activeKey.value)
   if (current && tabAudience(current) === 'internal' && !tabs.some((item) => item.key === current.key)) {
@@ -21,6 +29,17 @@ const navTabs = computed(() => {
   }
   if (tabs.length) return tabs
   return section.value.tabs.filter((item) => tabAudience(item) === 'core')
+})
+
+const primaryTabs = computed(() => allNavTabs.value.filter((item) => !item.fold))
+const foldedTabs = computed(() => allNavTabs.value.filter((item) => item.fold === 'more'))
+
+const navTabs = computed(() => {
+  if (!foldedTabs.value.length) return allNavTabs.value
+  if (moreOpen.value) return allNavTabs.value
+  const active = allNavTabs.value.find((item) => item.key === activeKey.value)
+  if (active?.fold === 'more') return [...primaryTabs.value, active]
+  return primaryTabs.value
 })
 
 const activeKey = computed(() => {
@@ -35,12 +54,26 @@ const activeKey = computed(() => {
 
 const activeTab = computed(() => section.value.tabs.find((item) => item.key === activeKey.value))
 
-const isInternalView = computed(() => tabAudience(activeTab.value) === 'internal')
+/** KeepAlive 缓存名：板块 + 标签，避免跨板块串页。 */
+const cacheKey = computed(() => `${section.value.key}:${activeKey.value}`)
+
+watch(
+  () => activeKey.value,
+  (key) => {
+    const tab = section.value.tabs.find((item) => item.key === key)
+    if (tab?.fold === 'more') moreOpen.value = true
+  },
+  { immediate: true }
+)
 
 function select(key) {
   if (key === activeKey.value) return
-  const isDefault = key === navTabs.value[0]?.key
+  const isDefault = key === allNavTabs.value[0]?.key
   router.replace({ path: section.value.path, query: isDefault ? {} : { tab: key } })
+}
+
+function warm(key) {
+  prefetchTab(key)
 }
 </script>
 
@@ -50,10 +83,8 @@ function select(key) {
       <div class="hub-eyebrow">
         <span>{{ section.index }}</span>
         <i>{{ section.title }}</i>
-        <em>{{ navTabs.length }} 个模块</em>
       </div>
       <h1 class="hub-title">{{ activeTab?.label }}</h1>
-      <p class="hub-desc">{{ activeTab?.hint }}</p>
     </header>
 
     <nav class="hub-tabs" role="tablist">
@@ -65,14 +96,35 @@ function select(key) {
         role="tab"
         :aria-selected="item.key === activeKey"
         @click="select(item.key)"
+        @mouseenter="warm(item.key)"
+        @focus="warm(item.key)"
       >
         {{ item.label }}
+      </button>
+      <button
+        v-if="foldedTabs.length && !moreOpen"
+        class="hub-tab hub-tab-more"
+        type="button"
+        @click="moreOpen = true"
+      >
+        更多诊断
+      </button>
+      <button
+        v-else-if="foldedTabs.length && moreOpen"
+        class="hub-tab hub-tab-more"
+        type="button"
+        @click="moreOpen = false"
+      >
+        收起
       </button>
     </nav>
 
     <div class="hub-body">
       <Suspense>
-        <component :is="activeTab.component" :key="activeTab.key" />
+        <!-- KeepAlive：切回已打开过的标签不再重建、不再重拉首屏 -->
+        <KeepAlive :max="16">
+          <component :is="activeTab.component" :key="cacheKey" />
+        </KeepAlive>
         <template #fallback>
           <div class="skeleton-page skeleton-page-compact" aria-busy="true" aria-label="正在加载模块">
             <div class="skeleton skeleton-line w-40"></div>

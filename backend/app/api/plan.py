@@ -38,6 +38,19 @@ def _kp_map(db: Session, goal_id: int) -> dict:
 def _list_tasks(
     db: Session, user_id: int, goal_id: int, start: Optional[date], end: Optional[date]
 ) -> List[TaskOut]:
+    # 与总览共用版本号：改任务 / 重排会 invalidate_dashboard，列表缓存立即失效
+    start_s = start.isoformat() if start else ""
+    end_s = end.isoformat() if end else ""
+    cache_key = (
+        f"tasks:v1:{user_id}:{goal_id}:{start_s}:{end_s}:{cache.dashboard_version(user_id)}"
+    )
+    cached, _fresh = cache.get_swr(cache_key)
+    if isinstance(cached, list):
+        try:
+            return [TaskOut.model_validate(item) for item in cached]
+        except Exception:
+            pass
+
     query = select(Task).where(Task.user_id == user_id, Task.goal_id == goal_id)
     if start is not None:
         query = query.where(Task.day >= start)
@@ -45,7 +58,17 @@ def _list_tasks(
         query = query.where(Task.day <= end)
     tasks = db.scalars(query.order_by(Task.day.asc(), Task.priority.desc())).all()
     kp_map = _kp_map(db, goal_id)
-    return [TaskOut(**task_to_dict(task, kp_map)) for task in tasks]
+    payload = [TaskOut(**task_to_dict(task, kp_map)) for task in tasks]
+    try:
+        cache.set_swr(
+            cache_key,
+            [item.model_dump(mode="json") for item in payload],
+            soft_ttl=120,
+            hard_ttl=600,
+        )
+    except Exception:
+        pass
+    return payload
 
 
 @router.post("/{goal_id}/plan", response_model=PlanResult)
@@ -60,7 +83,7 @@ async def generate_plan(
         db, user.id, goal, days=payload.days, regenerate=payload.regenerate
     )
     db.commit()
-    cache.delete(f"dashboard:{user.id}:{goal.id}")
+    cache.invalidate_dashboard(user.id, goal.id)
     return PlanResult(
         tasks=[TaskOut(**task) for task in result["tasks"]],
         summary=result["summary"],
@@ -82,6 +105,7 @@ def list_tasks(
 
 
 @router.patch("/tasks/{task_id}", response_model=TaskOut)
+@router.put("/tasks/{task_id}", response_model=TaskOut)
 def update_task_status(
     task_id: int,
     payload: TaskStatusIn,
@@ -123,8 +147,27 @@ def update_task_status(
         )
     db.commit()
     db.refresh(task)
-    cache.delete(f"dashboard:{user.id}:{task.goal_id}")
+    cache.invalidate_dashboard(user.id, task.goal_id)
     return TaskOut(**task_to_dict(task, _kp_map(db, task.goal_id)))
+
+
+@router.post("/{goal_id}/tasks/{task_id}/status", response_model=TaskOut)
+def update_task_status_post(
+    goal_id: int,
+    task_id: int,
+    payload: TaskStatusIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> TaskOut:
+    """移动端兼容别名：效果与 PATCH /goals/tasks/{task_id} 完全一致。
+
+    鸿蒙等客户端的 HTTP 库部分版本不提供 PATCH 方法，因此保留 POST 形态。
+    """
+    goal = get_user_goal(goal_id, user, db)
+    task = db.get(Task, task_id)
+    if not task or task.user_id != user.id or task.goal_id != goal.id:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return update_task_status(task_id, payload, db, user)
 
 
 class TaskMinutesIn(BaseModel):
@@ -220,7 +263,7 @@ def set_task_minutes(
     )
     db.commit()
     db.refresh(task)
-    cache.delete(f"dashboard:{user.id}:{task.goal_id}")
+    cache.invalidate_dashboard(user.id, task.goal_id)
     return TaskOut(**task_to_dict(task, _kp_map(db, task.goal_id)))
 
 
