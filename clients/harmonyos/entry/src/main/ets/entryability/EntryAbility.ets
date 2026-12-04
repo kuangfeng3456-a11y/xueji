@@ -1,12 +1,16 @@
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
+import { ApiClient } from '../common/ApiClient';
+import { Store } from '../common/Store';
 
 const TAG = 'XuejiAbility';
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(0x0000, TAG, 'Ability onCreate');
+    ApiClient.init(this.context);
+    Store.ensureReady();
   }
 
   onDestroy(): void {

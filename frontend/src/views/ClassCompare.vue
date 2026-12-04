@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
+import { publicCopy } from '../present'
 import { notify } from '../store'
 
 const loading = ref(true)
@@ -81,7 +82,7 @@ onMounted(load)
     <div v-if="report" class="card">
       <div class="card-title">对比结果</div>
       <p>{{ report.summary }}</p>
-      <p class="small muted">{{ report.note }}</p>
+      <p class="small muted">{{ publicCopy(report.note, '按班级学习记录对比完成率、掌握度和薄弱点。') }}</p>
       <div class="table-wrap" style="margin-top: 12px">
         <table class="data-table">
           <thead>
@@ -104,7 +105,7 @@ onMounted(load)
               <td>{{ percent(item.avg_mastery) }}</td>
               <td>{{ item.top_weak || '暂无' }}</td>
               <td>{{ item.watch_count }}</td>
-              <td>{{ item.basis === 'sample' ? '样例对照' : '学习记录' }}</td>
+              <td>学习记录</td>
               <td>{{ item.assignment_title ? item.assignment_title + ' ' + Math.round((item.assignment_completion || 0) * 100) + '%' : '—' }}</td>
             </tr>
           </tbody>

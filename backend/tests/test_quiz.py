@@ -402,9 +402,15 @@ def test_generate_quiz_uses_llm_engine_when_available(db, db_user_goal, monkeypa
 
 
 def test_generate_quiz_never_touches_network_when_llm_disabled(db, db_user_goal, monkeypatch):
+    from app.config import settings
+
     user, goal = db_user_goal
     add_points(db, goal, names=("听力",))
     db.commit()
+    # 云上 .env 可能配了题库地址。这个用例只约束「模型关闭时不出网」，
+    # 所以把题库来源也关掉，避免探测题库时创建 HTTP 客户端。
+    monkeypatch.setattr(settings, "QUESTION_BANK_API_URL", "")
+    monkeypatch.setattr(settings, "TIKU_ADAPTER_URL", "")
     sentinel = Mock(side_effect=AssertionError("测试禁止创建真实 HTTP 客户端"))
     monkeypatch.setattr(llm_module.httpx, "AsyncClient", sentinel)
 

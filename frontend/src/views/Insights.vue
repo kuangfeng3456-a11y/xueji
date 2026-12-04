@@ -1,11 +1,14 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { api } from '../api'
+import { api, peek } from '../api'
+import ColdStart from '../components/ColdStart.vue'
 import { store, notify } from '../store'
 import DetailModal from '../components/DetailModal.vue'
 
-const loading = ref(true)
-const data = ref(null)
+const insightPath = () => (store.currentGoalId ? `/goals/${store.currentGoalId}/insights` : '')
+const _seed = insightPath() ? peek(insightPath()) : null
+const loading = ref(!_seed)
+const data = ref(_seed)
 const twin = ref(null)
 const forecast = ref(null)
 const resting = ref(false)
@@ -165,24 +168,38 @@ const unlockedCount = computed(
   () => (data.value?.achievements || []).filter((item) => item.unlocked).length
 )
 
+const insufficient = ref(false)
+
 async function load() {
-  if (!store.currentGoalId) return
   if (!store.currentGoalId) {
     loading.value = false
     return
   }
-  loading.value = true
+  const cached = peek(insightPath())
+  if (cached) {
+    data.value = cached
+    loading.value = false
+  } else if (!data.value) {
+    loading.value = true
+  }
   try {
-    const [insightData, twinData, forecastData] = await Promise.all([
-      api.insights(store.currentGoalId),
-      api.twin(store.currentGoalId),
-      api.twinForecast(store.currentGoalId)
-    ])
+    const insightData = await api.insights(store.currentGoalId)
     data.value = insightData
-    twin.value = twinData
-    forecast.value = forecastData
+    insufficient.value = Boolean(insightData?.data_status?.insufficient_data)
+    if (!insufficient.value) {
+      Promise.all([
+        api.twin(store.currentGoalId),
+        api.twinForecast(store.currentGoalId)
+      ]).then(([twinData, forecastData]) => {
+        twin.value = twinData
+        forecast.value = forecastData
+      }).catch(() => {})
+    } else {
+      twin.value = null
+      forecast.value = null
+    }
   } catch (e) {
-    notify(e.message, true)
+    if (!data.value) notify(e.message, true)
   } finally {
     loading.value = false
   }
@@ -205,19 +222,17 @@ watch(() => store.currentGoalId, load, { immediate: true })
 </script>
 
 <template>
+  <ColdStart :status-prop="data?.data_status" @update:insufficient="(v) => (insufficient = v)" />
   <div v-if="!store.currentGoalId" class="empty">
-    还没有考试目标。请先到 <router-link class="link-btn" to="/goal">目标与资料</router-link> 创建目标。
+    还没有考试目标。请先到 <router-link class="link-btn" to="/setup">开始设置</router-link>。
   </div>
 
-  <div v-else-if="loading" class="empty">正在汇总学习数据...</div>
+  <div v-else-if="loading && !data" class="empty">正在汇总学习数据...</div>
 
-  <div v-else-if="data" class="stack">
+  <div v-else-if="data && !insufficient" class="stack">
     <div class="hero">
-      <h1>学情洞察 · 看见你的学习轨迹</h1>
-      <p>
-        热力图看坚持，雷达看结构，疲劳指数看状态。学迹不只记录你学了多久，
-        还会判断你是否该继续加压，还是该主动减负。
-      </p>
+      <h1>学情洞察</h1>
+      <p>热力图、能力雷达与疲劳指数。</p>
       <div class="hero-meta">
         <div class="hero-meta-item">
           <strong>{{ data.streak }}</strong>
@@ -330,10 +345,10 @@ watch(() => store.currentGoalId, load, { immediate: true })
           <div class="card-head">
             <div>
               <div class="card-title">AI 学情诊断</div>
-              <div class="card-sub">DeepSeek 基于热力图、能力雷达与疲劳数据生成</div>
+              <div class="card-sub">基于热力图、雷达与疲劳生成</div>
             </div>
             <span class="tag" :class="data.ai_report.engine === 'llm' ? 'tag-practice' : 'tag-study'">
-              {{ data.ai_report.engine === 'llm' ? '智能讲解' : '备用讲解' }}
+              {{ data.ai_report.engine === 'llm' ? '智能讲解' : '教练讲解' }}
             </span>
           </div>
           <div class="pre-wrap">{{ data.ai_report.text }}</div>
@@ -494,7 +509,7 @@ watch(() => store.currentGoalId, load, { immediate: true })
         <div class="row-between">
           <div class="small muted">情景推演（{{ forecast.method }}）</div>
           <span class="tag" :class="forecast.insufficient ? 'tag-time' : 'tag-review'">
-            {{ forecast.insufficient ? '证据不足' : '数据点 ' + forecast.data_points }}
+            {{ forecast.insufficient ? '继续练习后更准' : '数据点 ' + forecast.data_points }}
           </span>
         </div>
         <div class="grid grid-3" style="gap: 10px">

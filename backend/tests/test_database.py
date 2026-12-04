@@ -181,6 +181,63 @@ def test_resolve_database_falls_back_to_sqlite_when_rds_unreachable():
     assert runtime.engine is fallback
 
 
+def test_resolve_database_retries_then_keeps_rds():
+    primary = MagicMock(name="primary_engine")
+    factory = MagicMock(return_value=primary)
+    probe = MagicMock(side_effect=["timeout", ""])
+    pauses = []
+
+    runtime = database_module.resolve_database(
+        "mysql+pymysql://user:pwd@rds-host:3306/xueji",
+        engine_factory=factory,
+        probe=probe,
+        probe_attempts=2,
+        pause=pauses.append,
+    )
+
+    assert runtime.backend == "rds"
+    assert runtime.fallback is False
+    assert probe.call_count == 2
+    assert pauses == [0.5]
+    primary.dispose.assert_not_called()
+    factory.assert_called_once()
+
+
+def test_resolve_database_refuses_sqlite_when_fallback_disabled():
+    primary = MagicMock(name="primary_engine")
+    factory = MagicMock(return_value=primary)
+
+    with pytest.raises(RuntimeError, match="禁止回退本地 SQLite"):
+        database_module.resolve_database(
+            "mysql+pymysql://user:pwd@rds-host:3306/xueji",
+            engine_factory=factory,
+            probe=MagicMock(return_value="timeout"),
+            allow_fallback=False,
+            probe_attempts=2,
+            pause=lambda _seconds: None,
+        )
+
+    primary.dispose.assert_called_once()
+    factory.assert_called_once()
+
+
+def test_fallback_allowed_follows_production_and_explicit_switch(monkeypatch):
+    monkeypatch.delenv("ALLOW_SQLITE_FALLBACK", raising=False)
+    monkeypatch.setenv("APP_ENV", "production")
+    assert database_module.fallback_allowed() is False
+
+    monkeypatch.setenv("ALLOW_SQLITE_FALLBACK", "true")
+    assert database_module.fallback_allowed() is True
+
+    monkeypatch.setenv("ALLOW_SQLITE_FALLBACK", "false")
+    monkeypatch.setenv("APP_ENV", "development")
+    assert database_module.fallback_allowed() is False
+
+    monkeypatch.delenv("ALLOW_SQLITE_FALLBACK", raising=False)
+    monkeypatch.delenv("APP_ENV", raising=False)
+    assert database_module.fallback_allowed() is True
+
+
 def test_resolve_database_creates_fallback_even_if_file_missing(tmp_path):
     """本地 SQLite 不存在时也应自动创建，而不是放弃降级。"""
     primary = MagicMock(name="primary_engine")

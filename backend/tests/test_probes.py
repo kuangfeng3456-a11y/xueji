@@ -105,10 +105,13 @@ def test_leaves_only_returns_child_points(db, db_user_goal):
 
 
 def test_leaves_falls_back_to_all_points_when_no_leaf(db, db_user_goal):
+    from tests.fk_support import relaxed_foreign_keys
+
     user, goal = db_user_goal
     # 所有知识点都带有 parent_id，但父节点本身不在库中，叶子集合为空
-    first = _point(db, goal, "孤立知识点一", 1.0, parent_id=999)
-    second = _point(db, goal, "孤立知识点二", 1.0, parent_id=999)
+    with relaxed_foreign_keys(db):
+        first = _point(db, goal, "孤立知识点一", 1.0, parent_id=999)
+        second = _point(db, goal, "孤立知识点二", 1.0, parent_id=999)
 
     leaves = probes_module._leaves(db, goal.id)
 
@@ -581,10 +584,13 @@ def test_submit_probe_without_kp_returns_none_mastery(db, db_user_goal):
 
 
 def test_submit_probe_with_missing_point_returns_none_mastery(db, db_user_goal):
+    from tests.fk_support import relaxed_foreign_keys
+
     user, goal = db_user_goal
     probe = _probe(db, user, goal, None, answer_index=0)
     probe.kp_id = 99999
-    db.commit()
+    with relaxed_foreign_keys(db):
+        db.commit()
 
     result = submit_probe(db, user, goal, probe, chosen=0)
 

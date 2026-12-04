@@ -8,6 +8,7 @@ from ..database import get_db
 from ..deps import get_current_user, get_user_goal, require_staff
 from ..models import User
 from ..schemas import ApplyPackageIn, SkillPackageCreateIn, SkillPackageOut
+from ..cache import cache
 from ..services.skill_packages import (
     apply_package,
     create_package,
@@ -40,7 +41,13 @@ def list_packages(
     goal = None
     if goal_id:
         goal = get_user_goal(goal_id, user, db)
-    return [SkillPackageOut(**item) for item in package_views(db, goal)]
+    key = f"skillpkg:v1:{user.id}:{goal_id}:{cache.dashboard_version(user.id)}"
+    hit, _fresh = cache.get_swr(key)
+    if isinstance(hit, list):
+        return [SkillPackageOut(**item) for item in hit]
+    items = package_views(db, goal)
+    cache.set_swr(key, items, soft_ttl=120, hard_ttl=600)
+    return [SkillPackageOut(**item) for item in items]
 
 
 @router.post("", status_code=201)

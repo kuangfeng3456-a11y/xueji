@@ -92,24 +92,77 @@ export function writePlanTasks(userId, goalId, tasks) {
   }
 }
 
-/** 登录后错开预热各板块主接口，切过去直接命中本地 / 华为云缓存。 */
+let prefetchChain = Promise.resolve()
+
+/** 一次只预热一个接口，避免同时打满华为云 RDS。结果写入本地和 Redis。 */
+function enqueuePrefetch(job) {
+  prefetchChain = prefetchChain.then(() => job()).catch(() => {})
+  return prefetchChain
+}
+
+/** 登录后立刻并行预热学生主路径，切页时接口多半已经在缓存里。 */
+export function prefetchStudentPath(api, store) {
+  const id = store?.currentGoalId
+  if (!store?.token || !id) return Promise.resolve()
+  const jobs = [
+    () => api.dashboard(id),
+    () => api.round(id),
+    () => api.examPrepPlan(id),
+    () => api.examPrepDay(id, 1),
+    () => api.tasks(id),
+    () => api.mistakes(id),
+    () => api.mistakeSummary(id),
+    () => api.knowledgePoints(id),
+    () => api.mastery(id),
+    () => api.cockpit(id),
+    () => api.focusSummary(id),
+    () => api.flashcards(id, 20),
+    () => api.quizHistory(id),
+    () => api.entertainmentKinds()
+  ]
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < jobs.length) {
+      const job = jobs[cursor]
+      cursor += 1
+      try {
+        await job()
+      } catch (_) {
+        /* 预热失败不影响当前页 */
+      }
+    }
+  }
+  return Promise.all([worker(), worker(), worker(), worker()])
+}
+
+/** 登录后按顺序预热各板块，驾驶舱和总览优先。 */
 export function prefetchCommon(api, store) {
   const id = store?.currentGoalId
   if (!store?.token || !id) return
-  const jobs = [
+  ;[
     () => api.dashboard(id),
-    () => api.tasks(id),
+    () => api.cockpit(id),
+    () => api.knowledgeGraph(id),
     () => api.flashcards(id, 20),
+    () => api.skillPackages(id),
+    () => api.examPrepPlan(id),
+    () => api.tasks(id),
+    () => api.knowledgePoints(id),
     () => api.mistakes(id),
-    () => api.focusSummary(id),
     () => api.reports(id),
     () => api.insights(id),
-    () => api.cockpit(id),
-    () => api.examPrepPlan(id)
-  ]
-  jobs.forEach((job, index) => {
-    setTimeout(() => job().catch(() => {}), 350 * index)
-  })
+    () => api.twinForecast(id),
+    () => api.twin(id),
+    () => api.forecast(id),
+    () => api.risks(id),
+    () => api.cognitiveLoad(id),
+    () => api.focusSummary(id),
+    () => api.buddies(),
+    () => api.psychScales(),
+    () => api.graph(id),
+    () => api.experiments(id),
+    () => api.mastery(id)
+  ].forEach((job) => enqueuePrefetch(job))
 }
 
 /** 悬停侧栏时预热该板块的主数据。 */
@@ -120,16 +173,24 @@ export function prefetchSectionData(api, store, sectionKey) {
   if (sectionKey === 'today') {
     run(() => api.dashboard(id))
     run(() => api.flashcards(id, 20))
+    run(() => api.knowledgePoints(id))
     run(() => api.focusSummary(id))
   } else if (sectionKey === 'plan') {
     run(() => api.tasks(id))
     run(() => api.examPrepPlan(id))
+    run(() => api.skillPackages(id))
   } else if (sectionKey === 'practice') {
     run(() => api.mistakes(id))
     run(() => api.reports(id))
   } else if (sectionKey === 'diagnosis') {
+    run(() => api.knowledgeGraph(id))
     run(() => api.cockpit(id))
     run(() => api.insights(id))
+    run(() => api.twinForecast(id))
+    run(() => api.risks(id))
+  } else if (sectionKey === 'collab') {
+    run(() => api.buddies())
+    run(() => api.psychScales())
   }
 }
 

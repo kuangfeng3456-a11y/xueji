@@ -62,7 +62,8 @@ async def run_review(
 ) -> Dict:
     today = today or date.today()
     readiness = compute_readiness(db, user, goal, today)
-    risks = build_risks(db, user, goal, today)
+    # 把 readiness 传进去，避免 build_risks 再算一遍准备度
+    risks = build_risks(db, user, goal, today, readiness=readiness)
     gaps = db.scalars(
         select(KnowledgeGap).where(
             KnowledgeGap.user_id == user.id,
@@ -326,8 +327,9 @@ async def run_debate(
 
     started = time.perf_counter()
     today = today or date.today()
+    # 一次算准备度，派生风险摘要；知识点级风险单独算一次即可
     readiness = compute_readiness(db, user, goal, today)
-    risks = build_risks(db, user, goal, today)
+    risks = build_risks(db, user, goal, today, readiness=readiness)
     gaps = db.scalars(
         select(KnowledgeGap).where(
             KnowledgeGap.user_id == user.id,
@@ -350,9 +352,9 @@ async def run_debate(
             LearningExperiment.status == "finished",
         )
     ).all()
-    risk_rows = compute_risks(db, user, goal, today)
+    risk_rows = compute_risks(db, user, goal, today, persist=False)
     high_risk_points = [item for item in risk_rows if item["level"] == "high"]
-    risk_sample = sum(item["sample_size"] for item in risk_rows)
+    risk_sample = sum(item.get("sample_size", 0) for item in risk_rows)
 
     payload = {
         "topic": topic,
@@ -397,6 +399,8 @@ async def run_debate(
                 for item in candidate["opinions"]
                 if isinstance(item, dict)
             }
+            from .validator import scan_text
+
             polished = 0
             for opinion in opinions:
                 extra = by_agent.get(opinion["agent"])
@@ -404,7 +408,7 @@ async def run_debate(
                     continue
                 for key in ("view", "concern", "suggestion"):
                     text = str(extra.get(key, "")).strip()
-                    if text:
+                    if text and not scan_text(text):
                         opinion[key] = text[:220]
                         polished += 1
             if polished:

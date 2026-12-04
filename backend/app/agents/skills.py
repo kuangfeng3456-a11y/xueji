@@ -1,110 +1,115 @@
-"""四个智能体与可复用 Skills 的注册表。
+"""从 skills/*/SKILL.md 加载能力注册表。
 
-答辩展示时可以直接用 GET /api/skills 呈现「能力 Skills 化」这一创新点。
+答辩时 GET /api/skills 应能枚举仓库里的全部 Skill，而不是手写的子集。
+frontmatter 提供 name / agent / version，正文的输入、输出、规则段提供展示字段。
 """
 
-SKILLS = [
-    {
-        "name": "plan-builder",
-        "agent": "Planner",
-        "version": "1.0.0",
-        "description": "按倒计时、每日可用时长与知识点优先级生成周计划与每日微任务。",
-        "inputs": ["考试日期", "每日可用分钟", "知识点树", "当前掌握度"],
-        "outputs": ["周计划", "每日任务", "安排理由"],
-        "rules": ["任务优先级 = 权重 × (1 - 掌握度) × 临近系数", "每日总时长不超过可用时长"],
-        "llm_role": "仅用于润色任务理由，排程由程序规则完成",
-    },
-    {
-        "name": "mistake-diagnosis",
-        "agent": "Diagnoser",
-        "version": "1.0.0",
-        "description": "把错题归因为概念不清、方法不会、粗心、时间不够四类，并给出对应补救任务。",
-        "inputs": ["题目", "用户答案", "正确答案", "关联知识点"],
-        "outputs": ["错因类别", "关联知识点", "补救建议"],
-        "rules": ["空答案或超时 → 时间不够", "答案高度相似但不等 → 粗心", "步骤类题目 → 方法不会", "其余 → 概念不清"],
-        "llm_role": "大模型负责语义理解，输出类别做枚举校验，失败回退规则",
-    },
-    {
-        "name": "daily-coach",
-        "agent": "Coach",
-        "version": "1.0.0",
-        "description": "结合当日任务与近期状态给出提醒、鼓励和调整说明。",
-        "inputs": ["当日任务", "连续打卡天数", "近 7 天错题", "剩余备考天数"],
-        "outputs": ["当日提醒", "鼓励语", "调整建议"],
-        "rules": ["逾期任务优先提醒补齐", "全部完成时强化正反馈", "临近考试时提高复习提示"],
-        "llm_role": "可选用大模型生成更自然的表达",
-    },
-    {
-        "name": "weekly-review",
-        "agent": "Reporter",
-        "version": "1.0.0",
-        "description": "汇总一周完成率、掌握度变化和错题分布，输出下周重点。",
-        "inputs": ["一周任务", "掌握度历史", "错题记录"],
-        "outputs": ["周报", "完成率", "掌握度变化", "下周重点"],
-        "rules": ["完成率 = 完成数 / 本周任务总数", "掌握度变化 = 周末均值 - 周初快照均值"],
-        "llm_role": "在统计数字不变的前提下生成教练点评",
-    },
-    {
-        "name": "skill-package-builder",
-        "agent": "Planner",
-        "version": "1.0.0",
-        "description": "把任意学科的模块与知识点树封装成可复用的 Skill 包，注册后一键应用到当前目标。",
-        "inputs": ["学科包名称", "学科与标签", "知识点树（模块: 知识点(权重)）"],
-        "outputs": ["可应用的 Skill 包", "知识点树与权重", "模块化练习入口"],
-        "rules": [
-            "知识点名重复自动去重",
-            "权重夹在 0.1–5.0 之间，缺省 1.0",
-            "父节点未定义时提升为顶级知识点",
-            "注册后立即出现在学科包市场，可直接应用到任意目标",
-        ],
-        "llm_role": "规则负责解析与校验，大模型可辅助把自然语言大纲整理成「模块: 知识点(权重)」",
-    },
-    {
-        "name": "feynman-check",
-        "agent": "Diagnoser",
-        "version": "1.0.0",
-        "description": "把知识点讲给 AI 听，对照预置的「标准讲解要点」做覆盖判定，专抓「自以为熟但讲不全」的熟练度错觉。",
-        "inputs": ["知识点", "讲解原文（文字或语音转写）"],
-        "outputs": ["要点覆盖率", "漏掉的要点清单", "熟练度错觉榜"],
-        "rules": [
-            "要点清单在开讲前预置在服务端，不下发给用户",
-            "覆盖判定只认「讲没讲到」，同义与符号不同写法算命中",
-            "疑似表述问题仅供参考、不参与计分",
-            "掌握分高但覆盖率低的知识点，标记为熟练度错觉",
-        ],
-        "llm_role": "只辅助判定命中与摘录原句，评分的基准是预置要点",
-    },
-    {
-        "name": "reverse-grader",
-        "agent": "Diagnoser",
-        "version": "1.0.0",
-        "description": "AI 扮演犯了典型错误的学生，用户批改并指出错在第几步、属于哪类错、该怎么改；错误预置，判分确定性可核。",
-        "inputs": ["知识点", "用户选择的错误步骤", "错因", "修正说明"],
-        "outputs": ["待批改答卷", "定位/错因/修正三项得分", "正确步骤对照", "辨别力画像"],
-        "rules": [
-            "位置 45 分：指对步骤满分，指到相邻步骤 15 分",
-            "错因 30 分：三类错因必须说对",
-            "修正 25 分：按预置关键词覆盖率折算",
-            "错误步骤与正确写法出题时写死，模型不参与判分",
-        ],
-        "llm_role": "负责出题（写题干与带错的步骤），判分由规则完成",
-    },
-    {
-        "name": "error-immunity",
-        "agent": "Diagnoser",
-        "version": "1.0.0",
-        "description": "把「同一类错反复发作」按错因 × 板块聚类成指纹，用带诱饵选项的陷阱题接种，连续守住 3 次记已免疫。",
-        "inputs": ["错题记录（错因、板块）", "作答选项"],
-        "outputs": ["错误指纹清单", "陷阱题与诱饵说明", "抗体浓度与复发预警"],
-        "rules": [
-            "同一指纹出现 2 次以上才立项",
-            "诱饵与正确答案在出题时写死，只做键比对",
-            "一次训练只能答一次，答完才揭晓诱饵",
-            "连续守住 3 次记已免疫，14 天不练开始衰减",
-        ],
-        "llm_role": "只写题面，输出会被结构校验（选项数、键唯一、诱饵≠正确）挡回，挡不住就重演原题",
-    },
-]
+import re
+from pathlib import Path
+
+SKILLS_DIR = Path(__file__).resolve().parents[3] / "skills"
+
+# 旧注册表里写明的模型职责。文档没单列时，用统一口径。
+LLM_ROLES = {
+    "plan-builder": "仅用于润色任务理由，排程由程序规则完成",
+    "mistake-diagnosis": "大模型负责语义理解，输出类别做枚举校验，失败回退规则",
+    "daily-coach": "可选用大模型生成更自然的表达",
+    "weekly-review": "在统计数字不变的前提下生成教练点评",
+    "skill-package-builder": "规则负责解析与校验，大模型可辅助把自然语言大纲整理成「模块: 知识点(权重)」",
+    "feynman-check": "只辅助判定命中与摘录原句，评分的基准是预置要点",
+    "reverse-grader": "负责出题（写题干与带错的步骤），判分由规则完成",
+    "error-immunity": "只写题面，输出会被结构校验（选项数、键唯一、诱饵≠正确）挡回，挡不住就重演原题",
+}
+DEFAULT_LLM_ROLE = "规则负责事实与计分，大模型只负责表达；无 Key 或输出不合规时回退规则"
+
+_SECTION_KEYS = {
+    "输入": "inputs",
+    "输出": "outputs",
+    "规则": "rules",
+}
+
+
+def _split_frontmatter(text: str) -> tuple[dict, str]:
+    if not text.startswith("---"):
+        return {}, text
+    parts = text.split("---", 2)
+    if len(parts) < 3:
+        return {}, text
+    meta = {}
+    for line in parts[1].splitlines():
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        meta[key.strip()] = value.strip()
+    return meta, parts[2]
+
+
+def _items(line: str) -> str:
+    stripped = line.strip()
+    bullet = re.match(r"^[-*]\s+(.*)$", stripped)
+    if bullet:
+        return bullet.group(1).strip()
+    numbered = re.match(r"^\d+\.\s+(.*)$", stripped)
+    if numbered:
+        return numbered.group(1).strip()
+    return ""
+
+
+def _parse_skill(path: Path) -> dict:
+    meta, body = _split_frontmatter(path.read_text(encoding="utf-8"))
+    description: list[str] = []
+    buckets = {"inputs": [], "outputs": [], "rules": []}
+    section = None
+    seen_title = False
+    for raw in body.splitlines():
+        line = raw.strip()
+        if line.startswith("# "):
+            seen_title = True
+            section = None
+            continue
+        if line.startswith("## "):
+            title = re.split(r"[（(]", line[3:].strip(), maxsplit=1)[0].strip()
+            section = _SECTION_KEYS.get(title)
+            continue
+        if not seen_title:
+            continue
+        if section is None:
+            if line and not line.startswith("#"):
+                description.append(line)
+            elif description:
+                section = ""
+            continue
+        if not section:
+            continue
+        item = _items(line)
+        if item:
+            buckets[section].append(item)
+    name = meta.get("name") or path.parent.name
+    return {
+        "name": name,
+        "agent": meta.get("agent") or "Coach",
+        "version": meta.get("version") or "1.0.0",
+        "description": " ".join(description)[:400],
+        "inputs": buckets["inputs"],
+        "outputs": buckets["outputs"],
+        "rules": buckets["rules"],
+        "llm_role": LLM_ROLES.get(name, DEFAULT_LLM_ROLE),
+    }
+
+
+def _load_skills() -> list:
+    if not SKILLS_DIR.is_dir():
+        return []
+    skills = []
+    for path in sorted(SKILLS_DIR.glob("*/SKILL.md")):
+        try:
+            skills.append(_parse_skill(path))
+        except OSError:
+            continue
+    return skills
+
+
+SKILLS = _load_skills()
 
 
 def list_skills() -> list:

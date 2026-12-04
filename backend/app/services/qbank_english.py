@@ -539,15 +539,15 @@ ENGLISH_BANKS: List[Dict] = [
                 "explanation": "该句给出可论证的明确立场，且带让步结构，适合作论点句。",
             },
             {
-                "question": "Which sentence best expresses a cause-effect relationship?",
+                "question": "In an argumentative essay, which sentence best links a cause to the writer's claim?",
                 "options": [
                     "Students are busy and tired.",
                     "Students should sleep more.",
-                    "As a result of tighter schedules, many students sleep less.",
+                    "As a result of tighter schedules, many students sleep less, so universities should protect study time.",
                     "Sleeping is important for students.",
                 ],
                 "answer_index": 2,
-                "explanation": "As a result of 明确引出因果关系。",
+                "explanation": "写作里的因果句要同时写出原因和由此推出的主张，As a result of ... so ... 才承担这个功能。",
             },
             {
                 "question": "Which sentence is the most appropriate conclusion for an argumentative essay?",

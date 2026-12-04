@@ -49,25 +49,34 @@ class Cache:
     def __init__(self) -> None:
         self._fallback = MemoryCache()
         self._redis = None
-        if settings.REDIS_URL:
-            try:
-                import redis
+        self._redis_next_try = 0.0
+        self._connect_redis()
 
-                ssl_options = {}
-                if settings.REDIS_SSL_CA:
-                    ssl_options["ssl_ca_certs"] = settings.REDIS_SSL_CA
-                client = redis.Redis.from_url(
-                    settings.REDIS_URL,
-                    decode_responses=True,
-                    socket_connect_timeout=3,
-                    socket_timeout=0.8,
-                    health_check_interval=30,
-                    **ssl_options,
-                )
-                client.ping()
-                self._redis = client
-            except Exception:
-                self._redis = None
+    def _connect_redis(self) -> None:
+        """公网 DCS 首包经常超过 1 秒，连不上就隔一会儿再试，避免永久退回内存。"""
+        if self._redis is not None or not settings.REDIS_URL:
+            return
+        if time.time() < self._redis_next_try:
+            return
+        try:
+            import redis
+
+            ssl_options = {}
+            if settings.REDIS_SSL_CA:
+                ssl_options["ssl_ca_certs"] = settings.REDIS_SSL_CA
+            client = redis.Redis.from_url(
+                settings.REDIS_URL,
+                decode_responses=True,
+                socket_connect_timeout=8,
+                socket_timeout=5,
+                health_check_interval=30,
+                **ssl_options,
+            )
+            client.ping()
+            self._redis = client
+        except Exception:
+            self._redis = None
+            self._redis_next_try = time.time() + 20
 
     @property
     def backend(self) -> str:
@@ -97,6 +106,8 @@ class Cache:
 
     def get_json(self, key: str) -> Optional[Any]:
         # 本进程内存优先。公网 DCS 往返常常超过 1 秒，不能挡在首屏前面。
+        if self._redis is None:
+            self._connect_redis()
         raw = self._fallback.get(key)
         if raw is None and self._redis is not None:
             try:
@@ -113,7 +124,9 @@ class Cache:
             return None
 
     def set_json(self, key: str, value: Any, ttl: int = 300) -> None:
-        raw = json.dumps(value, ensure_ascii=False)
+        if self._redis is None:
+            self._connect_redis()
+        raw = json.dumps(value, ensure_ascii=False, default=str)
         # 本机 L1 与 DCS 同步 TTL，避免 45s 级短缓存反复打公网 RDS
         self._fallback.set(key, raw, ttl)
         if self._redis is None:

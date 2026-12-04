@@ -103,7 +103,7 @@ async def append_turn(
         source=result["source"],
     )
     db.add(coach_row)
-    if session.title in ("", "语音教练") and source != "system":
+    if session.title in ("", "语音教练", "新的对话") and source != "system":
         session.title = content[:40]
     session.updated_at = datetime.utcnow()
     db.commit()
@@ -113,6 +113,7 @@ async def append_turn(
         "answer": result["answer"],
         "source": result["source"],
         "suggestions": result["suggestions"],
+        "actions": result.get("actions") or [],
         "followup": result["followup"],
         "messages": [_message_out(item) for item in stored],
     }

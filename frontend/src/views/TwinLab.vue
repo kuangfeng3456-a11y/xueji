@@ -1,10 +1,14 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { api } from '../api'
+import { api, peek } from '../api'
+import ColdStart from '../components/ColdStart.vue'
 import { store, notify } from '../store'
 
-const loading = ref(true)
-const forecast = ref(null)
+const forecastPath = () => (store.currentGoalId ? `/goals/${store.currentGoalId}/twin/forecast` : '')
+const _forecast = forecastPath() ? peek(forecastPath()) : null
+const loading = ref(!_forecast)
+const coldStart = ref(false)
+const forecast = ref(_forecast)
 const twin = ref(null)
 const detail = ref(null)
 const monte = ref(null)
@@ -14,7 +18,8 @@ const fatigue = ref(null)
 const horizons = computed(() => forecast.value?.horizons || [])
 const current = computed(() => forecast.value?.current_mastery ?? 0)
 const dataPoints = computed(() => forecast.value?.data_points ?? 0)
-const insufficient = computed(() => forecast.value?.insufficient ?? true)
+const forecastInsufficient = computed(() => forecast.value?.insufficient ?? true)
+const hideMetrics = computed(() => coldStart.value || forecastInsufficient.value)
 
 async function load() {
   if (!store.currentGoalId) return
@@ -22,22 +27,29 @@ async function load() {
     loading.value = false
     return
   }
-  loading.value = true
+  const cached = peek(forecastPath())
+  if (cached) {
+    forecast.value = cached
+    loading.value = false
+  } else if (!forecast.value) {
+    loading.value = true
+  }
   try {
-    const [forecastData, twinData, monteData, phaseData, fatigueData] = await Promise.all([
-      api.twinForecast(store.currentGoalId),
+    forecast.value = await api.twinForecast(store.currentGoalId)
+    loading.value = false
+    Promise.all([
       api.twin(store.currentGoalId),
       api.monteCarloForecast(store.currentGoalId, 0.7),
       api.phaseInfo(store.currentGoalId),
       api.fatigueInfo(store.currentGoalId)
-    ])
-    forecast.value = forecastData
-    twin.value = twinData
-    monte.value = monteData
-    phase.value = phaseData
-    fatigue.value = fatigueData
+    ]).then(([twinData, monteData, phaseData, fatigueData]) => {
+      twin.value = twinData
+      monte.value = monteData
+      phase.value = phaseData
+      fatigue.value = fatigueData
+    }).catch(() => {})
   } catch (e) {
-    notify(e.message, true)
+    if (!forecast.value) notify(e.message, true)
   } finally {
     loading.value = false
   }
@@ -62,19 +74,17 @@ onMounted(load)
 </script>
 
 <template>
+  <ColdStart @update:insufficient="(v) => (coldStart = v)" />
   <div v-if="!store.currentGoalId" class="empty">
-    还没有考试目标。请先到 <router-link class="link-btn" to="/goal">目标与资料</router-link> 创建目标。
+    还没有考试目标。请先到 <router-link class="link-btn" to="/setup">开始设置</router-link>。
   </div>
 
-  <div v-else-if="loading" class="empty">正在构建学习数字孪生...</div>
+  <div v-else-if="loading && !forecast" class="empty">正在构建学习数字孪生...</div>
 
-  <div v-else class="stack">
+  <div v-else-if="!hideMetrics" class="stack">
     <div class="hero">
-      <h1>学习数字孪生实验室</h1>
-      <p>
-        以学生-知识点状态为单位维护掌握度快照，并在明确假设下推演 7 / 14 / 30 天的变化区间。
-        预测不是成绩承诺：这里展示输入假设、区间与不确定性，数据不足时会明确标注。
-      </p>
+      <h1>数字孪生</h1>
+      <p>推演 7 / 14 / 30 天掌握度区间。</p>
       <div class="hero-meta">
         <div class="hero-meta-item">
           <strong>{{ Math.round(current * 100) }}%</strong>
@@ -89,7 +99,7 @@ onMounted(load)
           <span>推演方法</span>
         </div>
         <div class="hero-meta-item">
-          <strong>{{ insufficient ? '证据不足' : '可用' }}</strong>
+          <strong>{{ forecastInsufficient ? '继续练习后更准' : '可用' }}</strong>
           <span>数据状态</span>
         </div>
       </div>
@@ -245,8 +255,7 @@ onMounted(load)
     <div class="card">
       <div class="card-title">为什么用区间而不是单点预测</div>
       <div class="small muted" style="margin-top: 10px; line-height: 1.9">
-        学习状态受投入时间、完成率、复习间隔与中断影响。单点预测容易制造确定性错觉，
-        因此这里给出区间、置信度与输入假设；数据点不足时显示「证据不足」，不把推演当作成绩承诺。
+        学习状态会随投入时间、完成率和复习间隔变化。这里给出一个区间和主要假设，方便比较不同投入，而不是承诺一个分数。
       </div>
     </div>
 

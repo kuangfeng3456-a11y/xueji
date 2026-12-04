@@ -1,11 +1,15 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { api } from '../api'
+import { api, peek } from '../api'
+import ColdStart from '../components/ColdStart.vue'
 import { store, notify } from '../store'
 import DetailModal from '../components/DetailModal.vue'
 
-const loading = ref(true)
-const data = ref(null)
+const graphPath = () => (store.currentGoalId ? `/goals/${store.currentGoalId}/knowledge-graph` : '')
+const _graph = graphPath() ? peek(graphPath()) : null
+const loading = ref(!_graph)
+const insufficient = ref(false)
+const data = ref(_graph)
 const detail = ref(null)
 const risks = ref(null)
 const riskLoading = ref(false)
@@ -123,10 +127,17 @@ async function load() {
     loading.value = false
     return
   }
-  loading.value = true
+  const cached = peek(graphPath())
+  if (cached) {
+    data.value = cached
+    loading.value = false
+  } else if (!data.value) {
+    loading.value = true
+  }
   try {
     data.value = await api.knowledgeGraph(store.currentGoalId)
-    await loadRisks()
+    loading.value = false
+    loadRisks()
     if (selected.value) {
       selected.value = data.value.nodes.find((node) => node.kp_id === selected.value.kp_id) || null
     }
@@ -313,19 +324,17 @@ const mapStats = computed(() => ({
 </script>
 
 <template>
+  <ColdStart @update:insufficient="(v) => (insufficient = v)" />
   <div v-if="!store.currentGoalId" class="empty">
-    还没有考试目标。请先到 <router-link class="link-btn" to="/goal">目标与资料</router-link> 创建目标。
+    还没有考试目标。请先到 <router-link class="link-btn" to="/setup">开始设置</router-link>。
   </div>
 
-  <div v-else-if="loading" class="empty">正在构建知识依赖图...</div>
+  <div v-else-if="loading && !data" class="empty">正在构建知识依赖图...</div>
 
-  <div v-else-if="data" class="stack">
+  <div v-else-if="data && !insufficient" class="stack">
     <div class="hero">
-      <h1>知识漏洞地图</h1>
-      <p>
-        错题不只是这道题不会。系统顺着先修依赖向上追溯，找出更底层的薄弱知识点，
-        先列为候选漏洞，再用验证题确认，避免凭感觉补错地方。
-      </p>
+      <h1>漏洞地图</h1>
+      <p>沿先修依赖追溯薄弱点，验证后再修复。</p>
       <div class="hero-meta">
         <div class="hero-meta-item">
           <strong>{{ data.nodes.length }}</strong>
@@ -424,7 +433,7 @@ const mapStats = computed(() => ({
             <div v-for="src in external.sources" :key="src.key" class="kv">
               <span>{{ src.name }}</span>
               <strong class="small">
-                {{ src.status === 'ok' ? src.summary : src.status === 'empty' ? '无匹配词条' : '暂不可用' }}
+                {{ src.status === 'ok' ? src.summary : '暂无补充说明' }}
               </strong>
             </div>
             <div class="small muted">
@@ -628,7 +637,7 @@ const mapStats = computed(() => ({
       <div class="card-head">
         <div>
           <div class="card-title">资料引用检索（RAG）</div>
-          <div class="card-sub">回答附文件名与段落定位，检索不到时明确说明证据不足</div>
+          <div class="card-sub">回答会附上文件名和段落位置</div>
         </div>
       </div>
       <div class="row" style="gap: 8px; margin-top: 10px">

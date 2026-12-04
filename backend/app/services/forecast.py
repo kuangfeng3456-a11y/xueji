@@ -7,10 +7,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import Goal, KnowledgePoint, Mastery, User
+from .rules import FORECAST_TOUCH_GAIN, retention
 
 DAILY_COVER_POINTS = 20
-GAIN_PER_TOUCH = 0.12
-DAILY_FORGET = 0.995
+# 单日衰减直接用保持率 R(t)=0.9^(t/S)。稳定度取 21 天时 R(1)≈0.995，
+# 表示「已经进入稳定复习」的情景，不再另写一个衰减系数。
+FORECAST_STABILITY_DAYS = 21.0
+GAIN_PER_TOUCH = FORECAST_TOUCH_GAIN
+DAILY_FORGET = retention(1, FORECAST_STABILITY_DAYS)
+SCENARIO_MODEL = "retention-21d+touch-gain"
 
 
 def _simulate(
@@ -131,4 +136,5 @@ def build_forecast(
         "recommendation": recommendation,
         "curve": curve,
         "scenarios": scenarios,
+        "scenario_model": SCENARIO_MODEL,
     }

@@ -41,11 +41,15 @@ MIN_LISTENING_WORDS = 80
 def material_kind(point_names: List[str], exam_name: str) -> Optional[str]:
     """判断这组知识点该出哪种材料题；不属于材料题型返回 None。
 
-    只对英语类考试生效——数学题的「阅读材料」是另一套语义，不在这里处理。
+    阅读按 CET 拆开：选词填空 / 长篇匹配 / 仔细阅读，不能都出成主旨四选一。
     """
     names = [name or "" for name in point_names]
     if not names:
         return None
+    if any("选词" in name or "完形" in name or "词汇理解" in name for name in names):
+        return "cloze"
+    if any("长篇" in name or "匹配" in name for name in names):
+        return "matching"
     if not any(
         hint in name
         for name in names
@@ -58,11 +62,29 @@ def material_kind(point_names: List[str], exam_name: str) -> Optional[str]:
         return "listening"
     if passage and not listening:
         return "passage"
-    # 混合（同时选了听力和阅读）：按题量更多的那类走，避免两种材料混在一次随堂测里
     return "listening" if listening > passage else "passage"
 
 
 def system_prompt(kind: str) -> str:
+    if kind == "cloze":
+        return (
+            "你是大学英语四级选词填空命题老师。只输出 JSON："
+            '{"material":{"title":"英文标题","content":"带空位的英文短文，空位写成 ____(1) ____(2)",'
+            '"bank":["word1","word2"]},"questions":[{"question":"Choose the best word for blank (1).","options":["与 bank 相同的词"],'
+            '"answer_index":0,"explanation":"中文，说明词性与语境","kp_name":"知识点"}]}。'
+            "短文 160-220 词，3-5 个空；bank 比空多 4 个干扰词，含同词根不同词性。"
+            "每道 question 的 options 必须等于完整 bank，answer_index 指向该空的正确词，各空答案不能重复。"
+            "禁止四选一阅读理解。只输出 JSON。"
+        )
+    if kind == "matching":
+        return (
+            "你是大学英语四级长篇阅读命题老师。只输出 JSON："
+            '{"material":{"title":"英文标题","paragraphs":[{"label":"A","text":"段落英文"}]},'
+            '"questions":[{"question":"一句英文陈述","options":["A","B","C","D","E","F"],'
+            '"answer_index":0,"explanation":"中文，指出同义改写","kp_name":"知识点"}]}。'
+            "6-8 个段落，每段 40-70 词；3-4 道陈述，每句信息只对应一个段落，options 是全部段落字母。"
+            "禁止主旨四选一。只输出 JSON。"
+        )
     if kind == "listening":
         return (
             "你是大学英语四级命题老师，负责出一道听力理解题组。输出 JSON："
@@ -80,22 +102,28 @@ def system_prompt(kind: str) -> str:
             "kp_name 必须来自给定知识点。只输出 JSON。"
         )
     return (
-        "你是大学英语四级命题老师，负责出一道阅读理解题组。输出 JSON："
+        "你是大学英语四级仔细阅读（Careful Reading）命题老师。输出 JSON："
         '{"material":{"title":"英文标题","content":"英文文章正文"},'
-        '"questions":[{"question":"英文题干","options":["A","B","C","D"],'
+        '"questions":[{"question":"英文题干","options":["选项A","选项B","选项C","选项D"],'
         '"answer_index":0,"explanation":"中文解析，不超过40字","kp_name":"知识点名称",'
         '"option_reasons":["","典型误解","典型误解","典型误解"],'
         '"distractor_causes":[null,"concept","method","careless"]}]}。'
-        "要求：content 是一篇 180-260 词的完整英语文章，3-4 段，有明确主旨与具体细节，"
-        "话题贴近四级真题（社会、科技、教育、健康、环境等），语言地道、不要出现中文；"
-        "questions 必须针对这篇文章提问，覆盖主旨、细节、推断、词义四类，"
-        "题干和选项都是英文；每题恰好 4 个选项、只有一个正确答案；"
-        "kp_name 必须来自给定知识点。只输出 JSON。"
+        "硬性要求（对齐 CET-4 仔细阅读 / DeepTutor 式 grounding）："
+        "1) content 必须是 180-260 词完整英语文章，3-4 段，有主旨与可定位细节，不要中文；"
+        "2) 每题必须是四选一选择题：options 长度恒为 4，全是英文，互不重复；"
+        "禁止开放作答、禁止让学生打字写主旨、禁止空 options；"
+        "3) questions 必须全部能且只能由这篇 content 回答，覆盖主旨、细节、推断、词义；"
+        "4) 正确答案的关键信息必须能在原文定位；干扰项用文中易混细节，不要超文常识；"
+        "5) kp_name 必须来自给定知识点。只输出 JSON。"
     )
 
 
 def user_prompt(kind: str, names: List[str], count: int, policy: str) -> str:
-    label = "听力材料" if kind == "listening" else "阅读文章"
+    label = {
+        "listening": "听力材料",
+        "cloze": "选词填空短文和词库",
+        "matching": "长篇阅读分段材料",
+    }.get(kind, "仔细阅读文章")
     return (
         f"知识点：{'、'.join(names)}。\n"
         f"请生成 1 份{label}，并基于它出 {count} 道题。\n"
@@ -108,6 +136,38 @@ def parse_material(raw: object, kind: str) -> Optional[Dict]:
     if not isinstance(raw, dict):
         return None
     title = str(raw.get("title") or "").strip()[:120]
+    if kind == "cloze":
+        content = str(raw.get("content") or "").strip()
+        bank = [str(word).strip() for word in (raw.get("bank") or []) if str(word).strip()]
+        words = len(content.split())
+        if words < 80 or len(bank) < 6:
+            return None
+        return {
+            "kind": "cloze",
+            "title": title or "Banked Cloze",
+            "content": content[:5000],
+            "bank": bank[:16],
+            "word_count": words,
+        }
+    if kind == "matching":
+        paragraphs = []
+        for item in raw.get("paragraphs") or []:
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label") or "").strip()[:3]
+            text = str(item.get("text") or "").strip()
+            if label and len(text.split()) >= 12:
+                paragraphs.append({"label": label, "text": text[:800]})
+        if len(paragraphs) < 4:
+            return None
+        content = "\n\n".join(f"[{item['label']}] {item['text']}" for item in paragraphs)
+        return {
+            "kind": "matching",
+            "title": title or "Paragraph Matching",
+            "paragraphs": paragraphs[:12],
+            "content": content[:8000],
+            "word_count": len(content.split()),
+        }
     if kind == "listening":
         script = str(raw.get("audio_script") or raw.get("content") or "").strip()
         words = len(script.split())
@@ -147,10 +207,15 @@ def public_material(material: Optional[Dict]) -> Optional[Dict]:
             "audio_script": material.get("audio_script"),
             "word_count": material.get("word_count"),
         }
-    return {
+    view = {
         "id": material.get("id"),
-        "kind": "passage",
+        "kind": material.get("kind") or "passage",
         "title": material.get("title"),
         "content": material.get("content"),
         "word_count": material.get("word_count"),
     }
+    if material.get("bank"):
+        view["bank"] = material.get("bank")
+    if material.get("paragraphs"):
+        view["paragraphs"] = material.get("paragraphs")
+    return view

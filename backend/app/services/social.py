@@ -256,14 +256,101 @@ def build_class_dashboard(
 def buddy_profiles(db: Session, user: User, today: Optional[date] = None) -> List[Dict]:
     from ..models import Buddy
 
+    today = today or date.today()
     rows = db.scalars(select(Buddy).where(Buddy.user_id == user.id)).all()
     buddy_ids = [row.buddy_id for row in rows]
     buddies = list(db.scalars(select(User).where(User.id.in_(buddy_ids))).all()) if buddy_ids else []
-    profiles = [member_profile(db, buddy, today) for buddy in buddies]
-    me = member_profile(db, user, today)
-    me["is_me"] = True
-    for profile in profiles:
-        profile["is_me"] = False
-    profiles.append(me)
+    members = buddies + [user]
+    member_ids = [member.id for member in members]
+
+    goals = db.scalars(
+        select(Goal).where(Goal.user_id.in_(member_ids or [0])).order_by(Goal.created_at.desc())
+    ).all()
+    goal_by_user: Dict[int, Goal] = {}
+    for goal in goals:
+        if goal.user_id not in goal_by_user:
+            goal_by_user[goal.user_id] = goal
+    goal_ids = [goal.id for goal in goal_by_user.values()] or [0]
+
+    points = db.scalars(select(KnowledgePoint).where(KnowledgePoint.goal_id.in_(goal_ids))).all()
+    points_by_goal: Dict[int, List[KnowledgePoint]] = {}
+    for point in points:
+        points_by_goal.setdefault(point.goal_id, []).append(point)
+    point_ids = [point.id for point in points] or [0]
+
+    mastery_rows = db.scalars(
+        select(Mastery).where(Mastery.user_id.in_(member_ids or [0]), Mastery.kp_id.in_(point_ids))
+    ).all()
+    mastery_by_user: Dict[int, List[Mastery]] = {}
+    for row in mastery_rows:
+        mastery_by_user.setdefault(row.user_id, []).append(row)
+
+    week_start = today - timedelta(days=6)
+    week_tasks = db.scalars(
+        select(Task).where(
+            Task.user_id.in_(member_ids or [0]),
+            Task.goal_id.in_(goal_ids),
+            Task.day >= week_start,
+            Task.day <= today,
+        )
+    ).all()
+    done_tasks = db.scalars(
+        select(Task).where(
+            Task.user_id.in_(member_ids or [0]),
+            Task.goal_id.in_(goal_ids),
+            Task.status == "done",
+        )
+    ).all()
+
+    profiles = []
+    for member in members:
+        goal = goal_by_user.get(member.id)
+        profile = {
+            "user_id": member.id,
+            "username": member.username,
+            "nickname": member.nickname,
+            "school": member.school,
+            "goal_name": goal.exam_name if goal else None,
+            "days_left": days_left(goal.exam_date, today) if goal else None,
+            "streak": 0,
+            "completion_rate": 0.0,
+            "avg_mastery": 0.0,
+            "weakest": None,
+            "tasks_7d": 0,
+            "done_7d": 0,
+            "is_me": member.id == user.id,
+        }
+        if goal is None:
+            profiles.append(profile)
+            continue
+        goal_points = points_by_goal.get(goal.id, [])
+        point_map = {point.id: point for point in goal_points}
+        mastery_map = {
+            row.kp_id: row.value
+            for row in mastery_by_user.get(member.id, [])
+            if row.kp_id in point_map
+        }
+        if mastery_map:
+            profile["avg_mastery"] = round(sum(mastery_map.values()) / len(mastery_map), 3)
+            weakest_id = min(mastery_map, key=mastery_map.get)
+            profile["weakest"] = point_map.get(weakest_id).name if weakest_id in point_map else None
+        member_week = [
+            task
+            for task in week_tasks
+            if task.user_id == member.id and task.goal_id == goal.id
+        ]
+        judged = [task for task in member_week if task.status != "skipped"]
+        done = [task for task in judged if task.status == "done"]
+        profile["completion_rate"] = completion_rate(len(done), len(judged))
+        profile["tasks_7d"] = len(judged)
+        profile["done_7d"] = len(done)
+        done_days = {
+            task.day
+            for task in done_tasks
+            if task.user_id == member.id and task.goal_id == goal.id
+        }
+        profile["streak"] = calc_streak(done_days, today)
+        profiles.append(profile)
+
     profiles.sort(key=lambda item: (-item["streak"], -item["completion_rate"], -item["avg_mastery"]))
     return profiles

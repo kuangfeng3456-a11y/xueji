@@ -17,7 +17,7 @@ function openItem(item) {
     subtitle: `时效评分 ${item.score} / 100 · ${levelLabel[item.level] || '未知'}`,
     rows: [
       { label: '时效评分', value: `${item.score} / 100` },
-      { label: '评估方式', value: item.engine === 'llm' ? 'DeepSeek 语义评估' : '规则扫描' },
+      { label: '评估方式', value: item.engine === 'llm' ? '智能评估' : '规则扫描' },
       { label: '发现问题', value: item.issues.length ? item.issues.join('；') : '暂未发现明显过时问题' },
       { label: '补资料建议', value: item.suggestion || '暂无' },
       { label: '检查时间', value: item.checked_at || data.value.scanned_at || '—' }
@@ -33,7 +33,7 @@ function openHistoryItem(item) {
     subtitle: `历史扫描 · ${item.checked_at || ''}`,
     rows: [
       { label: '时效评分', value: `${item.score} / 100` },
-      { label: '评估方式', value: item.engine === 'llm' ? 'DeepSeek 语义评估' : '规则扫描' },
+      { label: '评估方式', value: item.engine === 'llm' ? '智能评估' : '规则扫描' },
       { label: '发现问题', value: item.issues.length ? item.issues.join('；') : '暂未发现明显过时问题' },
       { label: '补资料建议', value: item.suggestion || '暂无' }
     ],
@@ -108,11 +108,8 @@ onMounted(() => {})
 
   <div v-else class="stack">
     <div class="hero">
-      <h1>学习内容时效雷达</h1>
-      <p>
-        学错内容比不学更危险。系统读取你导入的资料，由 DeepSeek 对照当前年份与考试名称评估时效，
-        标出可能缺少的新题型、大纲变化与内容缺口，并给出补资料建议。
-      </p>
+      <h1>时效雷达</h1>
+      <p>检查资料是否过时，并标出缺口。</p>
       <div class="hero-meta">
         <div class="hero-meta-item">
           <strong>{{ data.overall }}</strong>
@@ -189,7 +186,7 @@ onMounted(() => {})
               </div>
               <div class="row-between" style="margin-top: 8px">
                 <span class="small">评分 {{ item.score }} / 100</span>
-                <span class="small muted">{{ item.engine === 'llm' ? 'DeepSeek' : '规则扫描' }}</span>
+                <span class="small muted">{{ item.engine === 'llm' ? '智能评估' : '规则扫描' }}</span>
               </div>
             </div>
           </div>
@@ -266,7 +263,7 @@ onMounted(() => {})
           <div class="card-head">
             <div>
               <div class="card-title">{{ item.filename }}</div>
-              <div class="card-sub">时效评分 {{ item.score }} / 100 · 由 {{ item.engine === 'llm' ? 'DeepSeek' : '规则扫描' }} 评估</div>
+              <div class="card-sub">时效 {{ item.score }} / 100</div>
             </div>
             <span class="tag" :class="levelClass[item.level]">{{ levelLabel[item.level] }}</span>
           </div>
@@ -288,7 +285,7 @@ onMounted(() => {})
         <div class="kv"><span>年份</span><strong>识别资料中的版本年份，距当前越久分数越低</strong></div>
         <div class="kv"><span>考纲</span><strong>检查是否包含最新考试大纲 / 题型说明</strong></div>
         <div class="kv"><span>内容</span><strong>内容过少或缺少近年真题会提示补充</strong></div>
-        <div class="kv"><span>建议</span><strong>由 DeepSeek 生成具体补资料方向，失败时用规则建议</strong></div>
+        <div class="kv"><span>建议</span><strong>按缺口补资料</strong></div>
       </div>
     </div>
 

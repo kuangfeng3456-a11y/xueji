@@ -11,6 +11,7 @@ from ..deps import get_current_user
 from ..models import PsychologyAssessment, User
 from ..services import psychology
 from ..services.safety_events import record_safety_event
+from ..services.throttle import limit_user
 from ..services.wellbeing import crisis_check as wellbeing_check
 
 router = APIRouter(prefix="/psychology", tags=["心理评估"])
@@ -65,6 +66,7 @@ async def assess(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
+    limit_user(user.id, "psychology", limit=20, window=60)
     try:
         result = await psychology.assess(payload.scale, payload.answers)
     except ValueError as exc:

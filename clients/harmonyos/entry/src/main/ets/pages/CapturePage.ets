@@ -3,7 +3,7 @@ import { promptAction, router } from '@kit.ArkUI';
 import { camera, cameraPicker } from '@kit.CameraKit';
 import { picker } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
-import { ApiClient, readField } from '../common/ApiClient';
+import { ApiClient, jsonEscape, parseObject, readArray, readField, readObject, UploadFields } from '../common/ApiClient';
 import { AppNav } from '../common/AppNav';
 
 @Entry
@@ -34,17 +34,17 @@ struct CapturePage {
     this.busy = true;
     try {
       const path = await this.client.copyUriToCache(uri, 'mistake.jpg');
-      const text = await this.client.upload('/cloud/ocr/extract', path, 'mistake.jpg', 'image/jpeg', {
-        kind: 'general'
-      });
-      const data = JSON.parse(text) as ESObject;
+      const fields = new UploadFields();
+      fields.put('kind', 'general');
+      const text = await this.client.upload('/cloud/ocr/extract', path, 'mistake.jpg', 'image/jpeg', fields);
+      const data = parseObject(text);
       const status = readField(data, 'status');
       const recognized = readField(data, 'text');
       if (status === 'ok' && recognized.length > 0) {
         this.question = recognized;
-        const detection = data['detection'] as ESObject;
-        const regions = detection ? detection['regions'] as Array<ESObject> : [];
-        this.note = regions && regions.length > 0 ? '已按题目区域识别，请核对后保存。' : '已识别题干，请核对后保存。';
+        const detection = readObject(data, 'detection');
+        const regions = detection ? readArray(detection, 'regions') : [];
+        this.note = regions.length > 0 ? '已按题目区域识别，请核对后保存。' : '已识别题干，请核对后保存。';
       } else if (status === 'not_configured' || status === 'sdk_missing' || status === 'not_subscribed') {
         this.note = '文字识别未开通，请手动填写题干。照片仍可在核对后保存为错题。';
       } else {
@@ -101,12 +101,7 @@ struct CapturePage {
       await this.client.request(
         http.RequestMethod.POST,
         '/goals/' + this.client.goalId + '/mistakes',
-        JSON.stringify({
-          question: this.question.trim(),
-          user_answer: '',
-          correct_answer: '',
-          source: 'photo'
-        })
+        '{"question":"' + jsonEscape(this.question.trim()) + '","user_answer":"","correct_answer":"","source":"photo"}'
       );
       this.question = '';
       this.note = '已记入错题本。';

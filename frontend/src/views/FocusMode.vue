@@ -1,17 +1,24 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api } from '../api'
-import { store, notify } from '../store'
+import { api, peek } from '../api'
+import { writePlanTasks } from '../dashCache'
+import { store, notify, daysLeft } from '../store'
 import { confirmAction } from '../confirm'
 import AppSelect from '../components/AppSelect.vue'
+import EmptyGuide from '../components/EmptyGuide.vue'
+import RoundBoard from '../components/RoundBoard.vue'
 
 const router = useRouter()
 const route = useRoute()
 const queryHint = ref('')
-const loading = ref(true)
+const taskPath = () => (store.currentGoalId ? `/goals/${store.currentGoalId}/tasks` : '')
+const _tasks = taskPath() ? peek(taskPath()) : null
+const loading = ref(!Array.isArray(_tasks))
 const busy = ref(false)
-const tasks = ref([])
+const tasks = ref(
+  Array.isArray(_tasks) ? _tasks.filter((task) => task.day === todayISO() && task.status === 'pending') : []
+)
 const violations = ref([])
 const history = ref([])
 const summary = ref(null)
@@ -28,6 +35,8 @@ const taskOptions = computed(() => [
 const cameraOn = ref(false)
 const cameraError = ref('')
 const presenceNote = ref('')
+const visionReady = ref(false)
+const visionDetail = ref('')
 const remaining = ref(0)
 const leaves = ref(0)
 const videoRef = ref(null)
@@ -47,8 +56,21 @@ let audioCtx = null
 let noiseSource = null
 
 const goal = computed(() => store.goals.find((item) => item.id === store.currentGoalId) || null)
+const examDaysLeft = computed(() => daysLeft(goal.value?.exam_date))
 const isActive = computed(() => session.value?.status === 'active')
 const pendingCount = computed(() => tasks.value.length)
+
+function syncMinutesFromTask(taskId) {
+  const id = String(taskId ?? selectedTaskId.value ?? '')
+  if (!id) {
+    plannedMinutes.value = 25
+    return
+  }
+  const found = tasks.value.find((task) => String(task.id) === id)
+  if (found) {
+    plannedMinutes.value = Math.min(Math.max(found.duration_min || 25, 5), 180)
+  }
+}
 const progress = computed(() => {
   if (!session.value) return 0
   const total = Math.max(session.value.planned_minutes * 60, 1)
@@ -90,15 +112,23 @@ async function load() {
     loading.value = false
     return
   }
-  loading.value = true
+  const cached = peek(taskPath())
+  if (Array.isArray(cached)) {
+    tasks.value = cached.filter((task) => task.day === todayISO() && task.status === 'pending')
+    loading.value = false
+  } else if (!tasks.value.length) {
+    loading.value = true
+  }
   try {
-    const [all, violationList, historyList, stat] = await Promise.all([
-      api.tasks(store.currentGoalId),
+    const all = await api.tasks(store.currentGoalId)
+    writePlanTasks(store.user?.id, store.currentGoalId, all || [])
+    tasks.value = all.filter((task) => task.day === todayISO() && task.status === 'pending')
+    loading.value = false
+    const [violationList, historyList, stat] = await Promise.all([
       api.violations(store.currentGoalId),
       api.focusHistory(store.currentGoalId),
       api.focusSummary(store.currentGoalId).catch(() => null)
     ])
-    tasks.value = all.filter((task) => task.day === todayISO() && task.status === 'pending')
     violations.value = violationList
     history.value = historyList
     summary.value = stat
@@ -172,6 +202,32 @@ function bindVideo() {
   }
 }
 
+function cameraFailMessage(error) {
+  const name = error?.name || ''
+  const message = error?.message || ''
+  if (name === 'NotFoundError' || /Requested device not found/i.test(message)) {
+    return '没有检测到摄像头。请确认笔记本摄像头已开启、外接摄像头已插入，并允许浏览器访问。YOLO 在场判断需要先打开摄像头。'
+  }
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+    return '浏览器拒绝了摄像头权限，请在地址栏允许摄像头后重试。'
+  }
+  if (name === 'NotReadableError') {
+    return '摄像头被其他应用占用，请关闭后重试。'
+  }
+  return '摄像头开启失败：' + (message || '请检查浏览器权限')
+}
+
+async function probeVision() {
+  try {
+    const status = await api.visionStatus()
+    visionReady.value = Boolean(status?.available)
+    visionDetail.value = status?.detail || ''
+  } catch (e) {
+    visionReady.value = false
+    visionDetail.value = e.message || '视觉服务不可用'
+  }
+}
+
 async function openCamera() {
   if (!navigator.mediaDevices?.getUserMedia) {
     cameraError.value = '当前浏览器不支持摄像头，或页面不在安全上下文中'
@@ -180,8 +236,16 @@ async function openCamera() {
     return false
   }
   try {
+    const devices = await navigator.mediaDevices.enumerateDevices()
+    const hasVideo = devices.some((item) => item.kind === 'videoinput')
+    if (!hasVideo) {
+      cameraError.value = cameraFailMessage({ name: 'NotFoundError', message: 'Requested device not found' })
+      cameraOn.value = false
+      notify(cameraError.value, true)
+      return false
+    }
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 640 }, height: { ideal: 480 } },
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
       audio: false
     })
     cameraOn.value = true
@@ -189,9 +253,15 @@ async function openCamera() {
     await nextTick()
     bindVideo()
     startSnapshotLoop()
+    presenceNote.value = visionReady.value
+      ? '摄像头已开启，正在试检测…'
+      : '摄像头已开启（亮度兜底模式）'
+    window.setTimeout(() => {
+      runPreviewCapture()
+    }, 800)
     return true
   } catch (e) {
-    cameraError.value = '摄像头开启失败：' + (e.message || '请检查浏览器权限')
+    cameraError.value = cameraFailMessage(e)
     cameraOn.value = false
     notify(cameraError.value, true)
     return false
@@ -220,14 +290,71 @@ async function toggleCamera() {
 
 function startSnapshotLoop() {
   if (snapshotTimer) clearInterval(snapshotTimer)
-  snapshotTimer = setInterval(captureSnapshot, 60000)
+  // 开启后立刻抽一帧，之后每 15 秒刷新一次（正式专注仍走记录路径）
+  snapshotTimer = setInterval(() => {
+    if (isActive.value) captureSnapshot()
+    else runPreviewCapture()
+  }, 15000)
+}
+
+async function runPreviewCapture() {
+  if (!cameraOn.value || !videoRef.value?.videoWidth || visionBusy) return
+  if (!visionReady.value) {
+    lumaFallback()
+    return
+  }
+  visionBusy = true
+  try {
+    const blob = await frameToBlob()
+    if (!blob) {
+      lumaFallback()
+      return
+    }
+    const form = new FormData()
+    form.append('file', blob, 'preview.jpg')
+    const data = await api.visionPreview(form)
+    if (!data?.available || data.present == null) {
+      presenceNote.value = data?.note || visionDetail.value || 'YOLO 试检测暂不可用，已回退亮度判断'
+      lumaFallback()
+      return
+    }
+    const person = data.persons != null ? ` · 检测到 ${data.persons} 人` : ''
+    const distractions = Array.isArray(data.distractions) && data.distractions.length
+      ? ` · 分心物：${data.distractions.map((item) => item.label || item).join('、')}`
+      : ''
+    presenceNote.value = data.present
+      ? `YOLO 试检测：在场${person}${distractions}`
+      : `YOLO 试检测：未检测到人${person}`
+  } catch (e) {
+    presenceNote.value = 'YOLO 试检测失败，已回退亮度判断'
+    lumaFallback()
+  } finally {
+    visionBusy = false
+  }
 }
 
 let lastLuma = null
+let visionBusy = false
 
-function captureSnapshot() {
-  if (!isActive.value || !videoRef.value?.videoWidth) return
+function frameToBlob(quality = 0.72) {
   const video = videoRef.value
+  if (!video?.videoWidth) return null
+  const width = Math.min(640, video.videoWidth)
+  const height = Math.round((width / video.videoWidth) * video.videoHeight)
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  ctx.drawImage(video, 0, 0, width, height)
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), 'image/jpeg', quality)
+  })
+}
+
+function lumaFallback() {
+  const video = videoRef.value
+  if (!video?.videoWidth) return
   const width = 160
   const height = 120
   const canvas = document.createElement('canvas')
@@ -256,28 +383,64 @@ function captureSnapshot() {
   for (let i = 0; i < data.length; i += 4) {
     lastLuma[i / 4] = (data[i] + data[i + 1] + data[i + 2]) / 3
   }
-  const absent = avg < 12 || (lastLuma && avgDiff < 0.6)
+  const absent = avg < 12 || avgDiff < 0.6
   const note = absent
-    ? `端侧判断：可能离开（亮度 ${avg.toFixed(0)}，变化 ${avgDiff.toFixed(1)}）`
-    : `端侧判断：在场（亮度 ${avg.toFixed(0)}，变化 ${avgDiff.toFixed(1)}）`
+    ? `亮度兜底：可能离开（亮度 ${avg.toFixed(0)}，变化 ${avgDiff.toFixed(1)}）`
+    : `亮度兜底：在场（亮度 ${avg.toFixed(0)}，变化 ${avgDiff.toFixed(1)}）`
   presenceNote.value = note
+  if (!session.value?.id || !isActive.value) return
   if (absent) leaves.value += 1
-  // 文档 E1：只把端侧判断的结果上报，原图不出浏览器
-  if (session.value?.id) {
-    api
-      .focusPresence(session.value.id, {
-        present: !absent,
-        luma: Number(avg.toFixed(1)),
-        diff: Number(avgDiff.toFixed(1)),
-        note
-      })
-      .then((data) => {
-        if (typeof data.leaves === 'number') leaves.value = data.leaves
-        if (data.aborted) notify('端侧连续判断离开，专注已自动中止', true)
-      })
-      .catch(() => {
-        /* 网络波动不打断专注；本地状态仍然保留 */
-      })
+  api
+    .focusPresence(session.value.id, {
+      present: !absent,
+      luma: Number(avg.toFixed(1)),
+      diff: Number(avgDiff.toFixed(1)),
+      note
+    })
+    .then((data) => {
+      if (typeof data.leaves === 'number') leaves.value = data.leaves
+      if (data.aborted) notify('连续判断离开，专注已自动中止', true)
+    })
+    .catch(() => {})
+}
+
+async function captureSnapshot() {
+  if (!isActive.value || !videoRef.value?.videoWidth || visionBusy) return
+  if (!visionReady.value || !session.value?.id) {
+    lumaFallback()
+    return
+  }
+  visionBusy = true
+  try {
+    const blob = await frameToBlob()
+    if (!blob) {
+      lumaFallback()
+      return
+    }
+    const form = new FormData()
+    form.append('file', blob, 'presence.jpg')
+    const data = await api.focusVision(session.value.id, form, true)
+    if (!data?.available || data.present == null) {
+      presenceNote.value = data?.note || visionDetail.value || 'YOLO 暂不可用，已回退亮度判断'
+      lumaFallback()
+      return
+    }
+    const present = Boolean(data.present)
+    const person = data.persons != null ? ` · 检测到 ${data.persons} 人` : ''
+    const distractions = Array.isArray(data.distractions) && data.distractions.length
+      ? ` · 分心物：${data.distractions.map((item) => item.label || item).join('、')}`
+      : ''
+    presenceNote.value = present
+      ? `YOLO：在场${person}${distractions}`
+      : `YOLO：未检测到人，记一次离开${person}`
+    if (typeof data.leaves === 'number') leaves.value = data.leaves
+    else if (!present) leaves.value += 1
+    if (data.aborted) notify('YOLO 连续判断离开，专注已自动中止', true)
+  } catch (e) {
+    presenceNote.value = 'YOLO 抽帧失败，已回退亮度判断'
+    lumaFallback()
+  } finally {
+    visionBusy = false
   }
 }
 
@@ -431,15 +594,42 @@ function cleanup() {
   document.removeEventListener('visibilitychange', onVisibilityChange)
 }
 
+let routeSync = null
+
+/** 今天页带着 task + run 进来时，走这里的 start()，不另开一套计时。 */
+function syncFromRoute() {
+  if (routeSync) return routeSync
+  routeSync = (async () => {
+    if (String(route.query.run || '') === '1') await load()
+    await restoreActive()
+    applyTaskFromQuery()
+    if (String(route.query.run || '') === '1' && selectedTaskId.value && !isActive.value) {
+      await start()
+      if (isActive.value) {
+        const next = { ...route.query }
+        delete next.run
+        await router.replace({ path: route.path, query: next })
+      }
+    }
+  })()
+  routeSync.finally(() => {
+    routeSync = null
+  })
+  return routeSync
+}
+
 onMounted(async () => {
-  await load()
-  await restoreActive()
-  applyTaskFromQuery()
+  await Promise.all([load(), probeVision()])
+  await syncFromRoute()
   tickTimer = setInterval(tick, 1000)
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
-watch(() => route.query.task, () => applyTaskFromQuery())
+onActivated(() => {
+  syncFromRoute()
+})
+
+watch(() => [route.query.task, route.query.run], () => syncFromRoute())
 
 onBeforeUnmount(cleanup)
 
@@ -476,21 +666,19 @@ const focusStats = computed(() => {
 </script>
 
 <template>
-  <div v-if="!store.currentGoalId" class="empty">
-    还没有考试目标。请先到 <router-link class="link-btn" to="/goal">目标与资料</router-link> 创建目标并开启强制模式。
-  </div>
+  <EmptyGuide v-if="!store.currentGoalId" title="还没有考试目标" message="先设定目标后再开始专注。" />
 
   <div v-else class="stack">
+    <RoundBoard place="time" compact />
     <div class="hero">
-      <h1>强制学习 · 摄像头监督你的专注</h1>
+      <h1>专注</h1>
       <p>
-        {{ forceMode ? '当前目标已开启强制模式：任务不能跳过，离开页面会记违约，专注时长不足会中断打卡。' : '当前目标未开启强制模式。可在「目标与资料」中开启，任务将不可跳过。' }}
-        系统会按剩余 {{ goal?.days_left }} 天自动调整今日任务，不需要你手动点重排。
+        {{ forceMode ? '强制模式已开：不可跳过，离开页面记违约。' : '可在目标设置中开启强制模式。' }}
       </p>
       <div class="hero-meta">
         <div class="hero-meta-item">
-          <strong>{{ goal?.days_left }}</strong>
-          <span>距考试天数</span>
+          <strong>{{ examDaysLeft }}</strong>
+          <span>距考试天数{{ goal?.exam_date ? ` · ${goal.exam_date}` : '' }}</span>
         </div>
         <div class="hero-meta-item">
           <strong>{{ pendingCount }}</strong>
@@ -507,7 +695,7 @@ const focusStats = computed(() => {
       </div>
     </div>
 
-    <div v-if="loading" class="empty">正在加载今日任务与专注记录...</div>
+    <div v-if="loading && !tasks.length" class="empty">正在加载今日任务与专注记录...</div>
 
     <div v-else class="focus-grid">
       <div class="card focus-panel">
@@ -575,7 +763,7 @@ const focusStats = computed(() => {
 
           <div class="field">
             <label>选择今日任务</label>
-            <AppSelect v-model="selectedTaskId" :options="taskOptions" placeholder="自由学习（不绑定任务）" @change="plannedMinutes = 25" />
+            <AppSelect v-model="selectedTaskId" :options="taskOptions" placeholder="自由学习（不绑定任务）" @change="syncMinutesFromTask" />
           </div>
 
           <div class="grid grid-2" style="gap: 12px">
@@ -591,11 +779,19 @@ const focusStats = computed(() => {
             </div>
           </div>
 
+          <div class="small muted" style="margin: -4px 0 10px">
+            YOLO 在场判断：{{ visionReady ? '已就绪' : '未就绪' }}
+            <span v-if="visionDetail"> · {{ visionDetail }}</span>
+          </div>
+
           <div v-if="cameraError" class="task-reason" style="margin-bottom: 12px">{{ cameraError }}</div>
+          <div v-if="presenceNote" class="small muted" style="margin-bottom: 10px">{{ presenceNote }}</div>
 
           <div class="camera-box" v-show="cameraOn">
             <video ref="videoRef" class="camera-video" autoplay muted playsinline></video>
-            <div class="camera-caption">摄像头只用于学习见证，不上传人脸识别结果</div>
+            <div class="camera-caption">
+              {{ visionReady ? '抽帧后由 YOLO 判断是否在场，不做人脸识别' : '摄像头只用于学习见证，不上传人脸识别结果' }}
+            </div>
           </div>
 
           <div class="row" style="margin-top: 12px">

@@ -19,12 +19,13 @@ def test_health_meta_and_skills(api):
     assert body["cache_backend"] == "memory"
     assert body["llm_enabled"] is False
     assert body["llm_model"] is None
-    assert len(body["skills"]) == 8
+    assert len(body["skills"]) == 19
     assert "skill-package-builder" in body["skills"]
+    assert "learning-cockpit" in body["skills"]
 
     skills = api("GET", "/api/skills")
     assert skills.status_code == 200
-    assert skills.json()["count"] == 8
+    assert skills.json()["count"] == 19
 
 
 def test_register_login_and_profile(api):
@@ -289,7 +290,7 @@ def test_export_and_delete_account(api, auth, goal, imported_points):
     assert body["exported_at"].endswith("Z")
 
     deleted = api("DELETE", "/api/auth/me", token=token)
-    assert deleted.status_code == 204
+    assert deleted.status_code == 204, deleted.text
     assert api("GET", "/api/auth/me", token=token).status_code == 401
     assert api("POST", "/api/auth/login", json={"username": "tester", "password": "secret123"}).status_code == 400
 
@@ -302,7 +303,8 @@ def test_delete_account_removes_related_rows(api, auth, goal, imported_points, d
     assert plan.status_code == 200
     assert db.query(Task).count() > 0
 
-    assert api("DELETE", "/api/auth/me", token=token).status_code == 204
+    deleted = api("DELETE", "/api/auth/me", token=token)
+    assert deleted.status_code == 204, deleted.text
     assert db.query(User).count() == 0
     assert db.query(Goal).count() == 0
     assert db.query(KnowledgePoint).count() == 0

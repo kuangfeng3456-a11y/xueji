@@ -1,11 +1,14 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { api } from '../api'
+import { api, peek } from '../api'
 import { store, notify } from '../store'
+import { busyLabel, createBusy } from '../interaction'
 import { confirmAction } from '../confirm'
 import AppSelect from '../components/AppSelect.vue'
 import { cloudSpeechReady, startRecorder } from '../voiceInput'
+import EmptyGuide from '../components/EmptyGuide.vue'
+import RoundBoard from '../components/RoundBoard.vue'
 
 const router = useRouter()
 const points = ref([])
@@ -13,13 +16,14 @@ const mistakes = ref([])
 const mastery = ref([])
 const summary = ref(null)
 const loading = ref(true)
-const submitting = ref(false)
+const submitBusy = createBusy()
+const submitting = submitBusy.pending
 const filter = ref('')
 const result = ref(null)
 const imageUrl = ref('')
 const uploading = ref(false)
 const dictating = ref(false)
-const dictateNote = ref('可拍照、从相册选择，或用语音说出题干。文字识别或云端语音未开通时，请手动核对。')
+const dictateNote = ref('可以拍照、从相册选择，或说出题干。识别完成后请核对。')
 let dictateCapture = null
 const photoInput = ref(null)
 const cameraOpen = ref(false)
@@ -107,6 +111,23 @@ const filteredMistakes = computed(() => {
   return mistakes.value.filter((item) => item.category === filter.value)
 })
 
+const roundKp = ref(null)
+
+function onRound(card) {
+  roundKp.value = card?.kp_id || null
+}
+
+const orderedMistakes = computed(() => {
+  const rows = filteredMistakes.value
+  const id = roundKp.value
+  if (!id) return rows
+  return [...rows].sort((a, b) => Number(b.kp_id === id) - Number(a.kp_id === id))
+})
+
+function isRoundMistake(item) {
+  return Boolean(roundKp.value) && item.kp_id === roundKp.value
+}
+
 const kpSelectOptions = computed(() => [
   { value: '', label: '不关联（不更新掌握度）' },
   ...pointOptions.value.map((point) => ({ value: point.id, label: point.name }))
@@ -122,7 +143,12 @@ async function load() {
     loading.value = false
     return
   }
-  loading.value = true
+  const gid = store.currentGoalId
+  const cachedMistakes = peek(`/goals/${gid}/mistakes`)
+  const cachedPoints = peek(`/goals/${gid}/knowledge-points`)
+  if (Array.isArray(cachedMistakes)) mistakes.value = cachedMistakes
+  if (Array.isArray(cachedPoints)) points.value = cachedPoints
+  loading.value = !(mistakes.value.length || points.value.length)
   try {
     const [kp, ms, ma, sm] = await Promise.all([
       api.knowledgePoints(store.currentGoalId),
@@ -154,23 +180,21 @@ async function uploadPhoto(event) {
     data.append('file', file)
     const uploaded = await api.uploadMistakePhoto(store.currentGoalId, data)
     imageUrl.value = uploaded.url
-    // 文档 D3：错题拍照优先走华为云 OCR；未配置时如实降级为手动录入
-    const ocrForm = new FormData()
-    ocrForm.append('file', file)
-    ocrForm.append('kind', 'general')
-    try {
-      const ocr = await api.ocrExtract(ocrForm)
-      if (ocr && ocr.status === 'ok' && (ocr.text || '').trim()) {
-        form.question = ocr.text.trim().slice(0, 2000)
-        const regions = ocr.detection?.regions || []
-        notify(regions.length ? '已按题目区域识别，请核对后提交' : '已识别题干，请核对后提交')
-      } else if (ocr && (ocr.status === 'not_configured' || ocr.status === 'sdk_missing' || ocr.status === 'not_subscribed')) {
-        notify('文字识别未开通，请手动填写题干')
-      } else {
-        notify('这次没有识别出文字，请手动填写题干')
-      }
-    } catch (e) {
-      notify('文字识别暂不可用，请手动填写题干')
+    // 上传接口已串联 OCR：有预填则一键写入题干，未配置时降级为手动
+    if (uploaded.prefill?.question) {
+      form.question = String(uploaded.prefill.question).slice(0, 2000)
+      notify('已识别题干，请核对后提交')
+    } else if (uploaded.ocr_text) {
+      form.question = String(uploaded.ocr_text).slice(0, 2000)
+      notify('已识别题干，请核对后提交')
+    } else if (
+      uploaded.ocr_status === 'not_configured' ||
+      uploaded.ocr_status === 'sdk_missing' ||
+      uploaded.ocr_status === 'not_subscribed'
+    ) {
+      notify('请核对并补全题干')
+    } else {
+      notify('这次没有识别出文字，请手动填写题干')
     }
   } catch (e) {
     notify(e.message, true)
@@ -202,7 +226,7 @@ async function dictateQuestion() {
         dictateNote.value = '已用云端语音填入题干，请核对。'
         return
       }
-      dictateNote.value = heard.fallback_label || '云端语音识别不可用，请手动填写题干'
+      dictateNote.value = '请核对题干，需要的话再改几个字'
       notify(dictateNote.value, true)
     } catch (e) {
       notify('语音识别失败，请手动填写题干', true)
@@ -232,7 +256,7 @@ async function dictateQuestion() {
   recognition.interimResults = false
   recognition.onresult = (event) => {
     fillQuestion(event.results?.[0]?.[0]?.transcript || '')
-    dictateNote.value = cloudReady ? '本机语音已填入题干，请核对' : '云端语音未开通，已改用本机识别，请核对题干'
+    dictateNote.value = '语音已填入题干，请核对'
     dictating.value = false
   }
   recognition.onerror = () => {
@@ -263,37 +287,46 @@ async function submit() {
     notify('请填写题目', true)
     return
   }
-  submitting.value = true
+  if (submitBusy.pending.value) return
   try {
-    const payload = {
-      question: form.question.trim(),
-      user_answer: form.user_answer.trim(),
-      correct_answer: form.correct_answer.trim(),
-      kp_id: form.kp_id ? Number(form.kp_id) : null,
-      source: imageUrl.value ? 'photo' : 'text',
-      image_url: imageUrl.value || null
-    }
-    const data = await api.createMistake(store.currentGoalId, payload)
-    result.value = data
-    form.question = ''
-    form.user_answer = ''
-    form.correct_answer = ''
-    imageUrl.value = ''
-    notify(`已归因：${data.diagnosis.category_label}（${data.diagnosis.engine === 'llm' ? '大模型' : '规则引擎'}）`)
-    await load()
+    await submitBusy.run(async () => {
+      const payload = {
+        question: form.question.trim(),
+        user_answer: form.user_answer.trim(),
+        correct_answer: form.correct_answer.trim(),
+        kp_id: form.kp_id ? Number(form.kp_id) : null,
+        source: imageUrl.value ? 'photo' : 'text',
+        image_url: imageUrl.value || null
+      }
+      const data = await api.createMistake(store.currentGoalId, payload)
+      result.value = data
+      form.question = ''
+      form.user_answer = ''
+      form.correct_answer = ''
+      imageUrl.value = ''
+      notify(`已归因：${data.diagnosis.category_label}`)
+      await load()
+    })
   } catch (e) {
     notify(e.message, true)
-  } finally {
-    submitting.value = false
   }
 }
 
 async function answer(point, correct) {
+  const previous = mastery.value
+  const next = mastery.value.map((row) => {
+    if (row.kp_id !== point.kp_id) return row
+    const current = Number(row.value || 0)
+    const target = correct ? 1 : 0
+    return { ...row, value: current + 0.3 * (target - current) }
+  })
+  mastery.value = next
   try {
     const data = await api.answer(store.currentGoalId, point.kp_id, correct)
     notify(`${point.kp_name} 掌握度更新为 ${Math.round(data.value * 100)}%`)
     await load()
   } catch (e) {
+    mastery.value = previous
     notify(e.message, true)
   }
 }
@@ -368,7 +401,12 @@ async function capturePhoto() {
     formData.append('file', new File([blob], 'mistake.jpg', { type: 'image/jpeg' }))
     const uploaded = await api.uploadMistakePhoto(store.currentGoalId, formData)
     imageUrl.value = uploaded.url
-    notify('已拍照并上传，可继续补充题干')
+    if (uploaded.prefill?.question || uploaded.ocr_text) {
+      form.question = String(uploaded.prefill?.question || uploaded.ocr_text).slice(0, 2000)
+      notify('已拍照并识别题干，请核对后提交')
+    } else {
+      notify('已拍照并上传，可继续补充题干')
+    }
     closeCameraCapture()
   } catch (e) {
     notify(e.message, true)
@@ -437,17 +475,17 @@ const mistakeStats = computed(() => {
 </script>
 
 <template>
-  <div v-if="!store.currentGoalId" class="empty">
-    还没有考试目标。请先到 <router-link class="link-btn" to="/goal">目标与资料</router-link> 创建目标与知识点。
-  </div>
+  <EmptyGuide v-if="!store.currentGoalId" title="还没有考试目标" message="设好目标与知识点后，才能录入错题并归因。" />
 
-  <div v-else class="split">
+  <div v-else>
+    <RoundBoard place="fix" @change="onRound" />
+    <div class="split">
     <div class="stack">
       <div class="card">
         <div class="card-head">
           <div>
             <div class="card-title">录入错题</div>
-            <div class="card-sub">提交后自动归因、更新掌握度，并触发一次动态重排</div>
+            <div class="card-sub">提交后归因并更新掌握度</div>
           </div>
         </div>
 
@@ -476,7 +514,7 @@ const mistakeStats = computed(() => {
             </label>
           </div>
           <div class="small muted" style="margin-top: 4px">
-            拍照或从相册选择后，已开通文字识别时会填入题干；未开通时请手动填写。图片会留在错题记录里。
+            拍照或从相册选择后，识别结果会填入题干，请再核对一遍。图片会留在错题记录里。
           </div>
         </div>
 
@@ -510,8 +548,8 @@ const mistakeStats = computed(() => {
           <AppSelect v-model="form.kp_id" :options="kpSelectOptions" placeholder="不关联（不更新掌握度）" />
         </div>
 
-        <button class="btn btn-block" :disabled="submitting" @click="submit">
-          {{ submitting ? '归因与重排中...' : '提交并智能归因' }}
+        <button class="btn btn-block" :disabled="submitting" :aria-busy="submitting" @click="submit">
+          {{ busyLabel(submitBusy, '提交并智能归因', '归因与重排中…') }}
         </button>
       </div>
 
@@ -547,7 +585,7 @@ const mistakeStats = computed(() => {
         <div class="card-head">
           <div>
             <div class="card-title">错题本</div>
-            <div class="card-sub">按错因归纳，共 {{ mistakes.length }} 道</div>
+            <div class="card-sub">{{ roundKp ? '标出来的是这一轮要改的，其余仍按错因看' : '按错因归纳' }}，共 {{ mistakes.length }} 道</div>
           </div>
           <div class="row" style="gap: 8px">
             <button class="btn btn-ghost btn-sm" :disabled="!mistakes.length" @click="printMistakes">打印</button>
@@ -571,7 +609,7 @@ const mistakeStats = computed(() => {
 
         <div v-if="!filteredMistakes.length" class="empty">这个分类下还没有错题。</div>
         <div v-else class="stack">
-          <div v-for="item in filteredMistakes" :key="item.id" class="task">
+          <div v-for="item in orderedMistakes" :key="item.id" class="task" :class="{ 'is-round': isRoundMistake(item) }">
             <div class="task-main">
               <div class="task-title" style="font-weight: 500">{{ item.question }}</div>
               <div class="task-meta">
@@ -599,7 +637,7 @@ const mistakeStats = computed(() => {
         <div class="card-head">
           <div>
             <div class="card-title">掌握度</div>
-            <div class="card-sub">答对 +30% 向 1 靠近，答错向 0 靠近，并重置复习间隔</div>
+            <div class="card-sub">答对提升掌握度，答错降低并重置间隔</div>
           </div>
         </div>
         <div v-if="!mastery.length" class="empty">导入资料后这里会出现知识点。</div>
@@ -700,10 +738,11 @@ const mistakeStats = computed(() => {
             </div>
           </div>
           <div class="small muted" style="margin-top: 10px">
-            来源：{{ trace.engine === 'llm' ? 'DeepSeek 思维回放' : '规则思维回放' }} · 已写入学习证据链
+            思维回放
           </div>
         </template>
       </div>
+    </div>
     </div>
   </div>
 </template>

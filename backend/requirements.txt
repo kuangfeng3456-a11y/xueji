@@ -11,6 +11,7 @@ python-docx==1.1.2
 reportlab==4.2.5
 PyMySQL==1.1.0
 cryptography==41.0.7
+numpy==1.26.4
 pytest==6.2.4
 
 # ---------------------------------------------------------------------------
@@ -21,7 +22,8 @@ pytest==6.2.4
 # 未安装时返回 status="sdk_missing"，功能自动由本地/浏览器能力降级承接。
 # 因此下面这些包**不写进强制依赖**，离线环境与 CI 安装本文件不会失败。
 #
-# 需要真实调用云端时按需安装：
+# 需要真实调用云端时：pip install -r requirements-cloud.txt
+# 或按包安装：
 #   pip install huaweicloudsdkcore huaweicloudsdkrds huaweicloudsdkdcs
 #   pip install huaweicloudsdkocr        # 错题拍照文字识别（D3）
 #   pip install huaweicloudsdksis        # 语音合成/识别（D3）

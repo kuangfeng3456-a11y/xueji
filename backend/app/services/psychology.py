@@ -4,12 +4,14 @@
 本模块只做自我觉察，不提供医学诊断。
 """
 
+import asyncio
 import time
 from typing import Dict, List, Optional
 
 from ..cache import cache
 from ..llm import llm
 from . import knowledge_base
+from .validator import scan_text
 
 OPTIONS_4 = [
     {"value": 0, "label": "完全不会"},
@@ -173,16 +175,24 @@ def _rule_interpretation(scale: Dict, score: int, level: Dict, answers: List[int
 
 async def _external_evidence(scale: Dict) -> Dict:
     term = "考试焦虑" if scale["key"] != "pss10" else "心理压力"
+    cache_key = f"psy:evidence:{term}"
+    cached = cache.get_json(cache_key)
+    if isinstance(cached, dict):
+        return cached
+    empty = {"available": False, "sources": []}
     try:
-        data = await knowledge_base.lookup(term)
+        data = await asyncio.wait_for(knowledge_base.lookup(term), timeout=2.0)
     except Exception:
-        return {"available": False, "sources": []}
+        return empty
     sources = [
         {"name": item["name"], "summary": item["summary"], "link": item["link"]}
         for item in data.get("sources", [])
         if item.get("status") == "ok" and item.get("summary")
     ]
-    return {"available": bool(sources), "sources": sources}
+    result = {"available": bool(sources), "sources": sources}
+    if sources:
+        cache.set_json(cache_key, result, ttl=86400)
+    return result
 
 
 async def assess(scale_key: str, answers: List[int]) -> Dict:
@@ -210,7 +220,7 @@ async def assess(scale_key: str, answers: List[int]) -> Dict:
         cached["cached"] = True
         return cached
 
-    evidence = await _external_evidence(scale)
+    evidence_task = asyncio.create_task(_external_evidence(scale))
     interpretation = _rule_interpretation(scale, score, level, answers)
     engine = "rule"
     if llm.available:
@@ -222,10 +232,18 @@ async def assess(scale_key: str, answers: List[int]) -> Dict:
             f"量表：{scale['name']}；得分：{score}/{scale['max_score']}；分级：{level['label']}；"
             f"各题答案：{answers}；规则参考：{interpretation}"
         )
-        text = await llm.chat(system, prompt, temperature=0.4, max_tokens=400)
-        if text:
-            interpretation = text.strip()
+        try:
+            text = await asyncio.wait_for(
+                llm.chat(system, prompt, temperature=0.4, max_tokens=220, timeout=3.5),
+                timeout=4.0,
+            )
+        except Exception:
+            text = None
+        cleaned = (text or "").strip()
+        if cleaned and not scan_text(cleaned):
+            interpretation = cleaned
             engine = "llm"
+    evidence = await evidence_task
 
     safety = {
         "urgent": False,

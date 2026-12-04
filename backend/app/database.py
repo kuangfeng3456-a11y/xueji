@@ -1,4 +1,6 @@
 import logging
+import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -12,6 +14,18 @@ from .config import settings
 logger = logging.getLogger("xueji.database")
 LOCAL_SQLITE = Path(__file__).resolve().parent.parent / "xueji.db"
 FALLBACK_URL_PREFIX = "sqlite:///"
+_TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
+
+
+def fallback_allowed() -> bool:
+    """生产环境默认禁止回退本地 SQLite。演示和开发保持自动回退。"""
+    raw = os.getenv("ALLOW_SQLITE_FALLBACK", "").strip().lower()
+    if raw in _TRUE:
+        return True
+    if raw in _FALSE:
+        return False
+    return os.getenv("APP_ENV", "").strip().lower() not in {"production", "prod"}
 
 
 def _create_engine(url: str):
@@ -29,8 +43,9 @@ def _create_engine(url: str):
         url,
         connect_args=connect_args,
         pool_pre_ping=True,
-        pool_size=10,
-        max_overflow=20,
+        # 公网 RDS + 并行回源时连接要够用，否则页面会在连接池里空等
+        pool_size=20,
+        max_overflow=40,
         pool_recycle=1800,
         pool_timeout=30,
     )
@@ -63,11 +78,15 @@ def resolve_database(
     engine_factory: Callable[[str], Engine] = _create_engine,
     probe: Callable[[Engine], str] = _probe_database,
     local_sqlite: Path = LOCAL_SQLITE,
+    allow_fallback: bool = True,
+    probe_attempts: int = 1,
+    pause: Callable[[float], None] = time.sleep,
 ) -> DatabaseRuntime:
-    """解析数据库后端；RDS 不可达时自动降级为本地 SQLite。
+    """解析数据库后端。
 
-    生产环境仍优先使用华为云 RDS MySQL。只有在探活失败时才切换到
-    sqlite-fallback，保证云数据库故障时服务可继续提供只读/应急能力。
+    演示环境在 RDS 探活失败时回退本地 SQLite。生产环境
+    （``ALLOW_SQLITE_FALLBACK=false`` 或 ``APP_ENV=production``）探活失败则拒绝启动，
+    避免写入落到本机文件。短暂断连会先重试，再做这个决定。
     """
     backend = "rds" if "mysql" in primary_url else "sqlite"
     active_engine = engine_factory(primary_url)
@@ -75,18 +94,35 @@ def resolve_database(
     if backend != "rds":
         return DatabaseRuntime(primary_url, backend, False, "", active_engine)
 
-    error = probe(active_engine)
-    if not error:
-        return DatabaseRuntime(primary_url, backend, False, "", active_engine)
+    attempts = max(1, probe_attempts)
+    error = ""
+    for attempt in range(attempts):
+        error = probe(active_engine)
+        if not error:
+            return DatabaseRuntime(primary_url, backend, False, "", active_engine)
+        if attempt + 1 < attempts:
+            logger.warning("RDS 探活失败，准备重试（%s/%s）：%s", attempt + 1, attempts, error)
+            pause(0.5)
 
     active_engine.dispose()
+    if not allow_fallback:
+        raise RuntimeError(
+            "RDS 不可达，生产环境已禁止回退本地 SQLite。"
+            "请恢复数据库连接，或在演示环境设置 ALLOW_SQLITE_FALLBACK=true。"
+            f" 原因：{error}"
+        )
+
     fallback_url = f"{FALLBACK_URL_PREFIX}{local_sqlite.as_posix()}"
     fallback_engine = engine_factory(fallback_url)
     return DatabaseRuntime(fallback_url, "sqlite-fallback", True, error, fallback_engine)
 
 
 PRIMARY_DATABASE_URL = settings.DATABASE_URL
-_runtime = resolve_database(PRIMARY_DATABASE_URL)
+_runtime = resolve_database(
+    PRIMARY_DATABASE_URL,
+    allow_fallback=fallback_allowed(),
+    probe_attempts=2 if "mysql" in PRIMARY_DATABASE_URL else 1,
+)
 ACTIVE_DATABASE_URL = _runtime.url
 ACTIVE_DATABASE_BACKEND = _runtime.backend
 DATABASE_FALLBACK = _runtime.fallback

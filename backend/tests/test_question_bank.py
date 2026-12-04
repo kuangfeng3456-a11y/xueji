@@ -288,6 +288,8 @@ def test_external_question_bank_probe_endpoint_sends_real_request(
 
     monkeypatch.setattr(settings, "QUESTION_BANK_API_URL", "https://question-bank.example/questions")
     monkeypatch.setattr(settings, "QUESTION_BANK_API_KEY", "test-key")
+    # 云上若配置了 tikuAdapter，探测会先打真实题库并返回 error，到不了下面的假外部接口。
+    monkeypatch.setattr(settings, "TIKU_ADAPTER_URL", "")
 
     async def fake_external_fetch(goal_row, point, limit):
         assert goal_row.id == goal["id"]

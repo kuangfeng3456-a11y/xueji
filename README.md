@@ -57,12 +57,12 @@
 | 认知负荷调节器 | 结合疲劳、任务量与错题率计算负荷，自动降载或加难 |
 | 反脆弱挑战模式 | 用陌生条件训练应对能力，答错不扣掌握度，记录韧性值 |
 | 学习证据链 | 每个 AI 判断记录输入、规则、输出与模型来源，可逐条展开追溯 |
-| 拍题与语音 | 拍照或从相册上传后，若本机放了题目检测权重，会先框出题干、选项或手写区域，再对裁切图调用已有 OCR；没有权重、运行时或推理失败时改为整页 OCR，响应里的 `detection.status` 为 `model_missing` / `runtime_missing` / `error`。文字识别本身仍是华为云 OCR：未配置时 `status` 为 `not_configured` / `sdk_missing` / `error`，文本为空。语音输入走 `POST /api/cloud/sis/recognize`，播报走 `POST /api/cloud/sis/synthesize`，失败时改用本机听写或本机朗读。获取权重与许可见 [docs/question-detect.md](docs/question-detect.md) |
+| 拍题与语音 | 拍照或从相册上传后，若本机放了题目检测权重，会先框出题干、选项或手写区域，再对裁切图调用已有 OCR；没有权重、运行时或推理失败时改为整页 OCR，响应里的 `detection.status` 为 `model_missing` / `runtime_missing` / `error`。文字识别本身仍是华为云 OCR：未配置时 `status` 为 `not_configured` / `sdk_missing` / `error`，文本为空。语音输入走 `POST /api/cloud/sis/recognize`，播报走 `POST /api/cloud/sis/synthesize`，失败时改用本机听写或本机朗读 |
 | 多轮语音教练 | `POST /api/coach/sessions` 保存会话和历史。追问会接上一条问题。语音页带上今天的下一步；已有弱项时，开场问题对着那个知识点。`POST /api/coach/sessions/{id}/close` 给出不超过 3 条要点，并把提到的知识点排进今日补练 |
 | 口语练习阶梯 | 同一句内容按听懂、跟读、遮词、复述、复习推进。跟读仍有词级高亮。遮住的词可以点开。复述进入教练。难点可放入今日闪卡，复习间隔仍是 1/2/4/7/15 天 |
 | 今日路径 | 看课、随堂测、口语与追问、复盘四步写入 `loop_steps`。完成对应记录后该步变为已完成，`next_step` 改为下一项。答错学生和未暴露弱项的学生，今日任务和下一步不同 |
 | 今日复盘与周报 | 今日复盘列出已完成任务、仍然较弱的知识点和下一步，数据来自当天任务与掌握度。周报仍按本周任务、掌握度变化和错题统计生成 |
-| 鸿蒙客户端 | `clients/harmonyos/` 是 HarmonyOS Stage 模型 ArkTS 工程，复用上述 FastAPI。用 DevEco Studio 打开该目录即可同步构建。本仓库的 CI 只跑后端测试和前端构建，不编译 HAP |
+| 鸿蒙客户端 | `clients/harmonyos/` 是仓库唯一的 HarmonyOS Stage 模型 ArkTS 工程，复用上述 FastAPI，已覆盖今日、计划、练习、洞察、错题、闪卡、知识地图、评测、接入以及拍题、口语、复盘共 16 个页面。已用 DevEco 自带 hvigor 命令行构建出未签名 HAP；签名与真机联调需在 DevEco 中完成。CI 只跑后端测试与前端构建，不编译 HAP |
 | 教师工作台与班级报表 | 教师、教务注册后可见。工作台可从已通过的学科包布置练习，学生今日会出现「教师布置」任务；做完后班级完成度按真实完成人数计算。班级报表对比完成率、平均掌握和弱项。未配置 `ACADEMIC_BRIDGE_URL` 时，教务名册是内置样例，页面标明样例对照，不连接真实学校 |
 
 
@@ -156,7 +156,7 @@
 │   └── run.py               # 启动脚本（修复 Windows 事件循环）
 ├── frontend/
 │   ├── src/
-│   │   ├── views/           # 11 个页面（含班级看板、学习搭子、语音问答、Skill 市场）
+│   │   ├── views/           # 41 个视图（含班级看板、学习搭子、语音问答、Skill 市场）
 │   │   ├── components/      # TaskCard / GoalSwitcher
 │   │   ├── api.js · store.js · router.js · App.vue · style.css
 │   ├── build.mjs            # Rollup + Vue SFC 编译（不依赖 esbuild）
@@ -170,31 +170,51 @@
 └── README.md
 ```
 
-## 快速开始（Windows）
+## 组委会复现（必须连接华为云 RDS）
 
-前置：Python 3.9+、Node.js 18+。
+组委会测试按**华为云联调**验收：业务库走 RDS，`GET /api/health` 须为 `"database":"rds"`。详细步骤见 [`backend/STARTUP_GUIDE.md`](backend/STARTUP_GUIDE.md)。
+
+前置：Windows / macOS / Linux，**Python 3.9+**、**Node.js 18+**（若已有 `frontend/dist` 可跳过 Node），本机网络可达华为云 RDS `3306`。
+
+### 1. 配置云连接
 
 ```bat
-:: 1. 构建前端
-cd frontend
-npm install --no-audit --no-fund
-npm run build
-
-:: 2. 安装后端依赖（建议使用虚拟环境）
-cd ..\backend
-python -m pip install -r requirements.txt
-
-:: 3. 生成演示数据并启动
-python -m app.seed
-python run.py --port 8000
+cd backend
+copy .env.cloud.example .env.cloud
+notepad .env.cloud
 ```
 
-打开 <http://127.0.0.1:8000>，用 `python -m app.seed` 输出的账号登录（默认用户名 `demo`，口令由脚本生成并打印）。
+必填：`HUAWEICLOUD_SDK_AK`、`HUAWEICLOUD_SDK_SK`、`CLOUD_PROJECT_ID`、`RDS_HOST`、`RDS_PORT`、`RDS_USER`、`RDS_PASSWORD`、`RDS_DATABASE`。  
+实例已有但连不上时：`python scripts/reconnect_rds.py`（放行本机 IP 并写回公网地址）。
 
-也可直接双击根目录的 `start.bat`。若 8000 端口被占用，改用 `python run.py --port 8080`。
+### 2. 一键启动
 
-> 前端构建使用 Rollup + Vue 官方编译器，不依赖 esbuild；构建产物 `frontend/dist` 由 FastAPI 同源托管，无需单独启动前端服务。
-> 修改前端源码后重新执行 `npm run build` 即可。
+```bat
+:: 仓库根目录
+start.bat
+```
+
+```bash
+chmod +x start.sh && ./start.sh
+```
+
+脚本会安装华为云 SDK、把演示数据写入 **RDS** 后启动。缺少 `backend/.env.cloud` 会直接退出，避免误用本机 SQLite。
+
+### 3. 登录与验收
+
+| 项 | 值 |
+| --- | --- |
+| 地址 | <http://127.0.0.1:8000> |
+| 账号 | `demo` / `demo1234` |
+| 健康检查 | `GET /api/health` → `database=rds` |
+| 系统接入 | RDS 探活正常（延迟 / 版本） |
+| API 文档 | <http://127.0.0.1:8000/docs> |
+
+主链路（目标、计划、打卡、错题重排、周报、驾驶舱、漏洞地图、风险救援、闪卡、随堂测、班级搭子等）均读写 RDS。DCS / OCR / SIS / LLM 为可选增强，未开通时在系统接入页如实标注，不阻断主链路。
+
+**提交说明**：源码包用 `pack_submit.bat` 生成（不含密钥）。联调用的 `backend/.env.cloud` 请按赛方要求单独提供；切勿把 AK/SK 写进公开仓库或截图。
+
+> 前端构建使用 Rollup + Vue 官方编译器；`frontend/dist` 由 FastAPI 同源托管。
 
 ## 演示流程（对应 3–5 分钟视频）
 
@@ -338,7 +358,7 @@ python run.py --port 8000
 
 ```bash
 cd backend
-python -m pytest -q          # 636 passed + 1 skipped
+python -m pytest -q          # 全量 1012 项；最近一次 994 passed / 18 failed（2026-11-22，明细见 backend/_pytest_20261122.txt）
 python run_coverage.py       # 生成行覆盖率报告，当前约 98%（门槛 80%）
 ```
 
@@ -410,14 +430,14 @@ python run.py --port 8080
 - 登录、计划、错题、周报、强制学习与 AI 功能全部读写 RDS。
 - 缓存命中与限流走 DCS Redis（`cache_backend=redis`）。
 
-> 当前状态（2026-11-07）：
-> - **RDS 已真实创建并完成迁移验证**：cn-north-4 的 RDS MySQL 8.0 单机实例曾进入 ACTIVE，`xueji` 库完成 24 张表迁移与逐表行数校验；应用切换后登录、目标、看板与写入回查均通过。
-> - **RDS 当前处于 FROZEN**：实例被华为云置为冻结，公网连接超时，API 解冻返回 `DB instance frozen`。应用启动时会自动检测并回退本地 SQLite，`/api/health` 返回 `database=sqlite-fallback`，登录与演示功能保持可用；「系统接入」显示数据库「降级运行」。解冻需在华为云控制台处理（欠费/安全冻结），解冻后重启服务会自动优先使用 RDS，无需改代码。
-> - **DCS Redis 已创建但公网未接通**：主备实例 RUNNING、IP 白名单已放行本机出口 IP，但该账号/区域的公网绑定接口持续返回 `DCS.4005`；应用当前 Redis 降级为内存缓存（`cache_backend=memory`），未宣称 Redis 已接入。
-> - 完成 Redis 的方式：在 DCS 控制台开启公网访问并绑定 EIP，或在同 VPC 创建 ECS 做 6379 端口跳板；之后设置 `REDIS_HOST / REDIS_PORT / REDIS_PASSWORD` 重启。
-> - RDS、DCS、EIP 均为计费资源；安全组 3306/6379 当前放行 `0.0.0.0/0`，演示结束后请收紧或释放。
+> 当前状态（2026-11-24）：
+> - **RDS 曾完成迁移验证，实例现已释放**：cn-north-4 的 RDS MySQL 8.0 曾进入 ACTIVE，`xueji` 库完成迁移与逐表行数校验。2026-11-23 为停止计费已删除实例，并清空 `.env.cloud` 中的 `RDS_HOST`。重新创建实例、写回地址并重启后，`/api/health` 的 `database` 为 `rds`，顶栏显示「学习数据 · 云端已同步」。
+> - **演示环境仍可回退，页面不写「降级」**：`APP_ENV` 不是 `production` 时，RDS 探活失败会先重试再回退本地 SQLite，`/api/health` 返回 `database=sqlite-fallback`。顶栏显示「学习记录已保存」，系统接入把该状态显示为「运行中」。
+> - **生产环境禁止把数据写进本机文件**：`APP_ENV=production` 或 `ALLOW_SQLITE_FALLBACK=false` 时，探活失败则进程拒绝启动。运行中的数据库异常返回 503「数据库暂不可用」，不会在请求中途改写到 SQLite。
+> - **DCS Redis 未接入**：缓存当前为内存（`cache_backend=memory`）。需要时在同区域创建 DCS，设置 `REDIS_HOST / REDIS_PORT / REDIS_PASSWORD` 后重启。
+> - RDS、DCS、EIP 均为计费资源；安全组 3306/6379 不要对 `0.0.0.0/0` 长期放行，演示结束后收紧或释放。
 >
-> 准备清单、控制台路径、权限与填写模板见 [docs/cloud-onboarding.md](docs/cloud-onboarding.md)。
+> 开通参数模板见 `backend/.env.cloud.example`；填好后执行 `python scripts/provision_cloud.py --dry-run` / `--apply`。
 
 ## 界面：五个业务入口 + 内部工具区，模块按受众分级
 
@@ -456,10 +476,9 @@ v2.0 文档第六章的提示词工程体系已落地为可运行代码，而不
 - **评测用例**：启动时把 19 条提示词各生成一条 `eval_cases` 常规用例（可通过 `/api/prompts/{id}/cases` 查询）；
 - **自检**：`cd backend && python -m app.prompts.library` 校验 19 条提示词可渲染、示例信封合法。
 
-> 数据表已从 33 张扩展到 41 张：新增 `review_cards`、`task_variants`、`events`、`eval_cases`、`safety_events`，加上 `llm_calls`、`prompt_versions`、`lsv_snapshots`，附录 B 的 8 张新表全部具备真实写入点。
+> 数据表已从 33 张扩展到 59 张：新增 `review_cards`、`task_variants`、`events`、`eval_cases`、`safety_events`，加上 `llm_calls`、`prompt_versions`、`lsv_snapshots`，附录 B 的 8 张新表全部具备真实写入点。
 
-> 仍未落地的部分（独立事件总线进程、云产品真实接通、PDF/Word 导出页眉页脚）已在
-> [docs/v2.0落地补全记录-2026-11-11.md](docs/v2.0落地补全记录-2026-11-11.md) 中逐条如实标注，答辩时按“降级如实标注”的口径说明即可。
+> 云产品真实接通、独立事件总线进程等可选项未配置时，页面与 `/api/integrations` 如实标注未接入；答辩按「降级如实标注」口径说明即可。
 
 ## 与赛题要求的对应
 
@@ -469,7 +488,7 @@ v2.0 文档第六章的提示词工程体系已落地为可运行代码，而不
 | 基于已有智能体与 Skills | 使用码道工程规范，自建 4 个学习类 Skills 并放入 `skills/` |
 | 开通并关联 RDS、Redis | `DATABASE_URL` 切 RDS，`REDIS_URL` 切 DCS；本地 SQLite / 内存缓存零配置可跑 |
 | 云上快速部署 | 提供 Dockerfile、docker-compose 与一键启动脚本 |
-| 入围后开源 | 仓库含 README、架构说明、部署文档与 License |
+| 入围后开源 | 仓库含 README、一键启动脚本与 License |
 
 ## License
 

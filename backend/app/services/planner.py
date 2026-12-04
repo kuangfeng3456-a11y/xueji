@@ -460,18 +460,26 @@ def replan(
                 )
 
     balance_from = today
+    # 一次查出平衡窗口内全部待办，按天聚合占用分钟，避免 N+1
+    window_end = min(latest, balance_from + timedelta(days=14))
+    window_tasks = db.scalars(
+        select(Task).where(
+            Task.user_id == user_id,
+            Task.goal_id == goal.id,
+            Task.day >= balance_from,
+            Task.day <= window_end,
+            Task.status == "pending",
+        )
+    ).all()
+    by_day: dict = {}
+    for item in window_tasks:
+        by_day.setdefault(item.day, []).append(item)
+
     for offset in range(0, 8):
         current_day = balance_from + timedelta(days=offset)
         if current_day > latest:
             break
-        pending = db.scalars(
-            select(Task).where(
-                Task.user_id == user_id,
-                Task.goal_id == goal.id,
-                Task.day == current_day,
-                Task.status == "pending",
-            )
-        ).all()
+        pending = list(by_day.get(current_day, []))
         pending.sort(key=lambda task: task.priority, reverse=True)
         used = 0
         for task in pending:
@@ -480,22 +488,16 @@ def replan(
                 continue
             target = current_day + timedelta(days=1)
             while target <= latest:
-                occupied = sum(
-                    item.duration_min
-                    for item in db.scalars(
-                        select(Task).where(
-                            Task.user_id == user_id,
-                            Task.goal_id == goal.id,
-                            Task.day == target,
-                            Task.status == "pending",
-                        )
-                    ).all()
-                )
+                occupied = sum(item.duration_min for item in by_day.get(target, []))
                 if occupied + task.duration_min <= goal.daily_minutes:
                     break
                 target += timedelta(days=1)
             old_day = task.day
+            # 从旧日移到新日，同步内存聚合
+            if old_day in by_day and task in by_day[old_day]:
+                by_day[old_day].remove(task)
             task.day = target
+            by_day.setdefault(target, []).append(task)
             if target > latest:
                 task.status = "skipped"
                 task.reason = f"{task.reason}（考试临近，已取消）"

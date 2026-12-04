@@ -205,6 +205,39 @@ class Buddy(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
+class FriendRequest(Base):
+    """微信式好友申请：对方同意后才成为好友。"""
+
+    __tablename__ = "friend_requests"
+    __table_args__ = (UniqueConstraint("from_user_id", "to_user_id", name="uq_friend_request"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    from_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    to_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class DirectChat(Base):
+    __tablename__ = "direct_chats"
+    __table_args__ = (UniqueConstraint("user_low", "user_high", name="uq_direct_pair"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_low: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    user_high: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class DirectMessage(Base):
+    __tablename__ = "direct_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    chat_id: Mapped[int] = mapped_column(ForeignKey("direct_chats.id"), index=True)
+    sender_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    text: Mapped[str] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
 class SkillPackage(Base):
     __tablename__ = "skill_packages"
 
@@ -1053,3 +1086,126 @@ class ClassAssignment(Base):
     title: Mapped[str] = mapped_column(String(128))
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class PracticeMark(Base):
+    """练习条目的收藏、曾经错过与 FSRS 排期。答对后仍保留曾经错过。"""
+
+    __tablename__ = "practice_marks"
+    __table_args__ = (
+        UniqueConstraint("user_id", "goal_id", "item_key", name="uq_practice_mark_item"),
+        Index("ix_practice_marks_next", "user_id", "goal_id", "next_review"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    goal_id: Mapped[int] = mapped_column(ForeignKey("goals.id"), index=True)
+    item_type: Mapped[str] = mapped_column(String(16), default="kp")
+    item_key: Mapped[str] = mapped_column(String(80), index=True)
+    ref: Mapped[str] = mapped_column(String(64), default="")
+    kp_id: Mapped[Optional[int]] = mapped_column(ForeignKey("knowledge_points.id"), nullable=True)
+    starred: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    ever_missed: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    miss_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_missed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_result: Mapped[str] = mapped_column(String(16), default="")
+    last_mode: Mapped[str] = mapped_column(String(16), default="")
+    stability: Mapped[float] = mapped_column(Float, default=0.0)
+    difficulty: Mapped[float] = mapped_column(Float, default=0.0)
+    lapses: Mapped[int] = mapped_column(Integer, default=0)
+    reps: Mapped[int] = mapped_column(Integer, default=0)
+    state: Mapped[int] = mapped_column(Integer, default=0)
+    scheduled_days: Mapped[int] = mapped_column(Integer, default=0)
+    last_review: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    next_review: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class PracticeDailyItem(Base):
+    """当日独立完成记录：同一项当天只在首次非对照答对时计 1，答错不加。"""
+
+    __tablename__ = "practice_daily_items"
+    __table_args__ = (
+        UniqueConstraint("user_id", "goal_id", "day", "item_key", name="uq_practice_daily_item"),
+        Index("ix_practice_daily_user_day", "user_id", "goal_id", "day"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    goal_id: Mapped[int] = mapped_column(ForeignKey("goals.id"), index=True)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    item_type: Mapped[str] = mapped_column(String(16), default="kp")
+    item_key: Mapped[str] = mapped_column(String(80))
+    counted: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    wrong_count: Mapped[int] = mapped_column(Integer, default=0)
+    mode: Mapped[str] = mapped_column(String(16), default="")
+    first_correct_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class PracticeSession(Base):
+    """一轮练习会话：记录本轮项目与回顾结果。"""
+
+    __tablename__ = "practice_sessions"
+    __table_args__ = (Index("ix_practice_sessions_user_goal", "user_id", "goal_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    goal_id: Mapped[int] = mapped_column(ForeignKey("goals.id"), index=True)
+    round_size: Mapped[int] = mapped_column(Integer, default=10)
+    mode: Mapped[str] = mapped_column(String(16), default="recall")
+    filter_key: Mapped[str] = mapped_column(String(16), default="due")
+    item_types: Mapped[str] = mapped_column(String(64), default="kp,vocab,custom")
+    items_json: Mapped[str] = mapped_column(Text, default="[]")
+    results_json: Mapped[str] = mapped_column(Text, default="[]")
+    daily_before: Mapped[int] = mapped_column(Integer, default=0)
+    daily_after: Mapped[int] = mapped_column(Integer, default=0)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class CustomPracticeEntry(Base):
+    """用户导入的自定义练习条目（术语 / 释义），不写入知识点树。"""
+
+    __tablename__ = "custom_practice_entries"
+    __table_args__ = (Index("ix_custom_practice_user_goal", "user_id", "goal_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    goal_id: Mapped[int] = mapped_column(ForeignKey("goals.id"), index=True)
+    term: Mapped[str] = mapped_column(String(128), default="")
+    meaning: Mapped[str] = mapped_column(String(500), default="")
+    example: Mapped[str] = mapped_column(String(500), default="")
+    source_name: Mapped[str] = mapped_column(String(64), default="自定义练习")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class PracticeTeachback(Base):
+    """今日练习中的讲解追问：学生用自己的话讲刚练过的点。"""
+
+    __tablename__ = "practice_teachbacks"
+    __table_args__ = (
+        UniqueConstraint("session_id", "item_key", name="uq_practice_teachback_session_item"),
+        Index("ix_practice_teachback_user_day", "user_id", "goal_id", "day"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    goal_id: Mapped[int] = mapped_column(ForeignKey("goals.id"), index=True)
+    session_id: Mapped[int] = mapped_column(ForeignKey("practice_sessions.id"), index=True)
+    item_key: Mapped[str] = mapped_column(String(80))
+    kp_id: Mapped[Optional[int]] = mapped_column(ForeignKey("knowledge_points.id"), nullable=True)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    title: Mapped[str] = mapped_column(String(128), default="")
+    prompt: Mapped[str] = mapped_column(Text, default="")
+    followup_prompt: Mapped[str] = mapped_column(Text, default="")
+    speech: Mapped[str] = mapped_column(Text, default="")
+    followup_speech: Mapped[str] = mapped_column(Text, default="")
+    facts_json: Mapped[str] = mapped_column(Text, default="{}")
+    verdict: Mapped[str] = mapped_column(String(16), default="pending")
+    reason: Mapped[str] = mapped_column(String(255), default="")
+    engine: Mapped[str] = mapped_column(String(8), default="rule")
+    round: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

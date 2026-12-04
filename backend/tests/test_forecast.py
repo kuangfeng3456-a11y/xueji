@@ -86,7 +86,7 @@ def test_simulate_cover_uses_daily_minutes_buckets():
         [0.0, 0.0], [1.0, 1.0], daily_minutes=DAILY_COVER_POINTS * 2, days=1, today=today
     )
 
-    assert one_point == 0.06
+    assert one_point == pytest.approx(GAIN_PER_TOUCH / 2, abs=1e-6)
     assert two_points == pytest.approx(GAIN_PER_TOUCH, abs=1e-6)
     assert one_point < two_points
 
@@ -205,7 +205,7 @@ def test_build_forecast_reports_impossible_target(db, db_user_goal):
     result = build_forecast(db, user, goal, daily_minutes=20, today=today)
 
     assert result["days_left"] == 1
-    assert result["projected_mastery"] == 0.06
+    assert result["projected_mastery"] == pytest.approx(GAIN_PER_TOUCH / 2, abs=1e-6)
     assert result["required_daily_minutes"] is None
     assert "即使每天 600 分钟" in result["recommendation"]
     assert "预计也只能达到 6%" in result["recommendation"]

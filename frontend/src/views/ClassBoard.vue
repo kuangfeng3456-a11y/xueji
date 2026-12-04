@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
+import { publicCopy } from '../present'
 import { store, notify } from '../store'
 import { confirmAction } from '../confirm'
 import DetailModal from '../components/DetailModal.vue'
@@ -410,7 +411,7 @@ onMounted(() => loadClasses())
         <div class="kv"><span>中等</span><strong>{{ teacherData.tiers.mid }}</strong></div>
         <div class="kv"><span>需关注</span><strong>{{ teacherData.tiers.low }}</strong></div>
         <div v-for="(item, index) in teacherData.suggestions" :key="index" class="task-reason">{{ item }}</div>
-        <div class="small muted">{{ teacherData.note }}</div>
+        <div v-if="publicCopy(teacherData.note, '')" class="small muted">{{ publicCopy(teacherData.note, '') }}</div>
       </div>
     </div>
 

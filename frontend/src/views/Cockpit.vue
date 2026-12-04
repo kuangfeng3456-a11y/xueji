@@ -1,14 +1,20 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { api } from '../api'
+import { api, peek } from '../api'
+import ColdStart from '../components/ColdStart.vue'
+import EmptyGuide from '../components/EmptyGuide.vue'
 import { store, notify } from '../store'
 import DetailModal from '../components/DetailModal.vue'
+import RoundBoard from '../components/RoundBoard.vue'
 
-const loading = ref(true)
-const data = ref(null)
+const cockpitPath = () => (store.currentGoalId ? `/goals/${store.currentGoalId}/cockpit` : '')
+const _seed = cockpitPath() ? peek(cockpitPath()) : null
+const loading = ref(!_seed)
+const data = ref(_seed)
 const loadInfo = ref(null)
 const adjusting = ref(false)
 const detail = ref(null)
+const insufficient = ref(false)
 
 function openTask(task) {
   detail.value = {
@@ -124,21 +130,25 @@ const typeText = (value) => typeLabel[value] || value
 const riskText = (value) => riskLevelLabel[value] || value
 
 async function load() {
-  if (!store.currentGoalId) return
   if (!store.currentGoalId) {
     loading.value = false
     return
   }
-  loading.value = true
+  const cached = peek(cockpitPath())
+  if (cached) {
+    data.value = cached
+    loading.value = false
+  } else if (!data.value) {
+    loading.value = true
+  }
   try {
-    const [cockpitData, loadData] = await Promise.all([
-      api.cockpit(store.currentGoalId),
-      api.cognitiveLoad(store.currentGoalId)
-    ])
-    data.value = cockpitData
-    loadInfo.value = loadData
+    data.value = await api.cockpit(store.currentGoalId)
+    insufficient.value = Boolean(data.value?.data_status?.insufficient_data)
+    api.cognitiveLoad(store.currentGoalId).then((loadData) => {
+      loadInfo.value = loadData
+    }).catch(() => {})
   } catch (e) {
-    notify(e.message, true)
+    if (!data.value) notify(e.message, true)
   } finally {
     loading.value = false
   }
@@ -162,19 +172,19 @@ onMounted(() => {})
 </script>
 
 <template>
-  <div v-if="!store.currentGoalId" class="empty">
-    还没有考试目标。请先到 <router-link class="link-btn" to="/goal">目标与资料</router-link> 创建目标。
-  </div>
+  <ColdStart
+    :status-prop="data?.data_status"
+    @update:insufficient="(v) => (insufficient = v)"
+  />
+  <EmptyGuide v-if="!store.currentGoalId" title="还没有考试目标" message="设好目标并积累几次练习后，驾驶舱才会给出准备度。" />
 
-  <div v-else-if="loading" class="empty">正在汇总学习状态...</div>
+  <div v-else-if="loading && !data" class="empty">正在汇总学习状态...</div>
 
-  <div v-else-if="data" class="stack">
+  <div v-else-if="data && !insufficient" class="stack">
+    <RoundBoard place="see" />
     <div class="hero">
-      <h1>学习驾驶舱 · {{ goal?.exam_name }}还剩 {{ goal?.days_left }} 天</h1>
-      <p>
-        一屏看清三件事：现在准备到什么程度、哪些风险正在发生、今天最关键的任务是什么。
-        风险不会只提醒，确认后系统会直接调整计划并给出前后对比。
-      </p>
+      <h1>驾驶舱 · {{ goal?.exam_name }} · 剩 {{ goal?.days_left }} 天</h1>
+      <p>准备度、风险与今日关键任务。</p>
       <div class="hero-meta">
         <div class="hero-meta-item">
           <strong>{{ readiness.score }}%</strong>
@@ -200,7 +210,7 @@ onMounted(() => {})
         <div class="card-head">
           <div>
             <div class="card-title">整体准备度</div>
-            <div class="card-sub">按高权重知识点覆盖、时间负荷与风险扣分计算</div>
+            <div class="card-sub">覆盖 × 负荷 × 风险</div>
           </div>
           <span class="tag" :style="{ background: levelColor[readiness.level] + '18', color: levelColor[readiness.level] }">
             {{ levelLabel[readiness.level] }}
@@ -229,7 +239,7 @@ onMounted(() => {})
         <div class="card-head">
           <div>
             <div class="card-title">今日关键任务</div>
-            <div class="card-sub">按优先级取前 3 个，完成后准备度会同步刷新</div>
+            <div class="card-sub">优先完成这 3 项</div>
           </div>
           <router-link class="btn btn-ghost btn-sm" to="/plan">全部任务</router-link>
         </div>
@@ -251,7 +261,7 @@ onMounted(() => {})
       <div class="card-head">
         <div>
           <div class="card-title">认知负荷调节器</div>
-          <div class="card-sub">根据疲劳、任务量与错题率动态调整难度与任务颗粒度</div>
+          <div class="card-sub">按疲劳与错题率调节负荷</div>
         </div>
         <span class="tag" :style="{ background: loadColor[loadInfo.level] + '18', color: loadColor[loadInfo.level] }">
           {{ loadLabel[loadInfo.level] }}
@@ -293,7 +303,7 @@ onMounted(() => {})
       <div class="card-head">
         <div>
           <div class="card-title">风险提示</div>
-          <div class="card-sub">识别原因 → 给出动作 → 确认后自动调整并对比前后</div>
+          <div class="card-sub">确认后调整计划</div>
         </div>
         <router-link class="btn btn-ghost btn-sm" to="/risk-center">进入风险救援中心</router-link>
       </div>

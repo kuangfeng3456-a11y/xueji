@@ -15,37 +15,53 @@ from .rules import clamp
 
 
 def compute_load(
-    db: Session, user: User, goal: Goal, today: Optional[date] = None
+    db: Session, user: User, goal: Goal, today: Optional[date] = None, rows: Optional[Dict] = None
 ) -> Dict:
     today = today or date.today()
-    readiness = compute_readiness(db, user, goal, today)
+    readiness = compute_readiness(db, user, goal, today, rows=rows)
     fatigue = build_fatigue(db, user.id, goal.id, today)
-    today_tasks = db.scalars(
-        select(Task).where(
-            Task.user_id == user.id,
-            Task.goal_id == goal.id,
-            Task.day == today,
-            Task.status == "pending",
-        )
-    ).all()
-    today_minutes = sum(task.duration_min for task in today_tasks)
     since = today - timedelta(days=6)
-    mistakes = db.scalars(
-        select(Mistake).where(
-            Mistake.user_id == user.id,
-            Mistake.goal_id == goal.id,
-            Mistake.created_at >= since,
-        )
-    ).all()
-    done = db.scalars(
-        select(Task).where(
-            Task.user_id == user.id,
-            Task.goal_id == goal.id,
-            Task.status == "done",
-            Task.day >= since,
-        )
-    ).all()
-    wrong_ratio = min(1.0, len(mistakes) / max(1, len(done) + len(mistakes)))
+    if rows is None:
+        today_tasks = db.scalars(
+            select(Task).where(
+                Task.user_id == user.id,
+                Task.goal_id == goal.id,
+                Task.day == today,
+                Task.status == "pending",
+            )
+        ).all()
+        mistakes = db.scalars(
+            select(Mistake).where(
+                Mistake.user_id == user.id,
+                Mistake.goal_id == goal.id,
+                Mistake.created_at >= since,
+            )
+        ).all()
+        done = db.scalars(
+            select(Task).where(
+                Task.user_id == user.id,
+                Task.goal_id == goal.id,
+                Task.status == "done",
+                Task.day >= since,
+            )
+        ).all()
+    else:
+        today_tasks = [
+            task
+            for task in rows["tasks"]
+            if task.day == today and task.status == "pending"
+        ]
+        done = [
+            task
+            for task in rows["tasks"]
+            if task.status == "done" and task.day >= since
+        ]
+        mistake_total = sum(int(v) for v in (rows.get("mistakes") or {}).values())
+        wrong_ratio = min(1.0, mistake_total / max(1, len(done) + mistake_total))
+
+    today_minutes = sum(task.duration_min for task in today_tasks)
+    if rows is None:
+        wrong_ratio = min(1.0, len(mistakes) / max(1, len(done) + len(mistakes)))
 
     load = fatigue["score"] * 0.55
     if goal.daily_minutes:

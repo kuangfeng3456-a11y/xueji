@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import time
 from typing import Optional
@@ -11,6 +12,7 @@ from ..cache import cache
 from ..config import settings
 from ..database import get_db
 from ..deps import get_current_user, get_user_goal
+from ..services.throttle import limit_user
 from ..llm import llm
 from ..models import KnowledgePoint, Mastery, QuizAttempt, User
 from ..schemas import (
@@ -26,7 +28,7 @@ from ..schemas import (
 from ..services.ai_content import ai_flashcard_explanation
 from ..services.flashcards import build_deck, review_card
 from ..services.practice_loop import enqueue_point, release_practice, steer_today
-from ..services import question_bank, quiz_material, tiku_bank
+from ..services import question_bank, quiz_material, tiku_bank, translation_quiz, writing_quiz
 from ..services import quiz as quiz_service
 from ..services.quiz import (
     cached_bank,
@@ -57,12 +59,18 @@ async def question_bank_catalog(
     parent_ids = {point.parent_id for point in points if point.parent_id}
     leaves = [point for point in points if point.id not in parent_ids] or points
 
-    tiku_counts = await _tiku_point_counts([point.name for point in points])
+    names = [point.name for point in points]
+    tiku_counts = await _tiku_point_counts(names)
+
+    def _read_banks():
+        return {name: cached_bank(goal.id, name, 60) for name in names}
+
+    bank_cache = await asyncio.to_thread(_read_banks)
 
     def build_row(point) -> dict:
         bank = question_bank.bank_of(point.name)
         local_count = int(bank.get("size") or 0)
-        cached_items = cached_bank(goal.id, point.name, 60)
+        cached_items = bank_cache.get(point.name) or []
         online_count = len(cached_items)
         external_cached = sum(
             1 for item in cached_items if item.get("source") == question_bank.SOURCE_EXTERNAL
@@ -71,7 +79,7 @@ async def question_bank_catalog(
             1 for item in cached_items if item.get("source") == tiku_bank.SOURCE_TIKU
         )
         tiku_count = tiku_counts.get(point.name, 0)
-        # 出题优先级：自建题库 → 在线缓存 → 外部题库 API → 模型 → 内置题库 → 规则题。
+        # 出题优先级：自建题库 → 在线缓存 → 内置题库 → 外部题库 API → 模型 → 规则题。
         # 计数按「实际会发生什么」独立统计，避免有内置题时把在线缓存一律算成内置题库。
         if tiku_cached:
             source = "tiku"
@@ -79,16 +87,23 @@ async def question_bank_catalog(
             source = "external_cache"
         elif online_count > external_cached:
             source = "online_cache"
-        elif tiku_count:
+        elif tiku_count and not llm.available:
             source = "tiku"
-        elif settings.QUESTION_BANK_API_URL:
-            source = "external_api"
         elif llm.available:
             source = "model"
         elif local_count:
             source = "local"
+        elif settings.QUESTION_BANK_API_URL:
+            source = "external_api"
         else:
             source = "rule"
+        material = quiz_material.material_kind([point.name], goal.exam_name) or ""
+        if writing_quiz.is_writing_point(point.name) and llm.available:
+            source = "writing"
+            material = "writing"
+        elif translation_quiz.is_translation_point(point.name) and llm.available:
+            source = "translation"
+            material = "translation"
         return {
             "kp_id": point.id,
             "kp_name": point.name,
@@ -102,7 +117,7 @@ async def question_bank_catalog(
             "local_question_count": local_count,
             "cached_question_count": online_count,
             "tiku_question_count": tiku_count,
-            "material": quiz_material.material_kind([point.name], goal.exam_name) or "",
+            "material": material,
             "language": bank.get("language"),
             "source": source,
         }
@@ -120,6 +135,8 @@ async def question_bank_catalog(
         "external_api": 0,
         "model": 0,
         "rule": 0,
+        "writing": 0,
+        "translation": 0,
     }
     local_cover = 0  # 有内置题库可兜底的知识点数（与「实际来源」独立）
     tiku_cover = 0
@@ -177,13 +194,14 @@ async def _tiku_point_counts(names) -> dict:
         return {}
     key = "qbank:tiku_counts:" + hashlib.md5("|".join(sorted(names)).encode("utf-8")).hexdigest()
     try:
-        cached = cache.get_json(key)
+        cached = await asyncio.to_thread(cache.get_json, key)
     except Exception:  # noqa: BLE001
         cached = None
     if isinstance(cached, dict):
         return cached
+    # 总预算 4 秒：题库不可达时目录页仍应秒回本地覆盖统计
     try:
-        report = await tiku_bank.coverage(list(names))
+        report = await asyncio.wait_for(tiku_bank.coverage(list(names)), timeout=4.0)
     except Exception:  # noqa: BLE001
         return {}
     counts = {
@@ -191,7 +209,7 @@ async def _tiku_point_counts(names) -> dict:
         for name, info in (report.get("points") or {}).items()
     }
     try:
-        cache.set_json(key, counts, ttl=60)
+        await asyncio.to_thread(cache.set_json, key, counts, 60)
     except Exception:  # noqa: BLE001
         pass
     return counts
@@ -321,7 +339,13 @@ def flashcards(
     user: User = Depends(get_current_user),
 ) -> FlashcardDeckOut:
     goal = get_user_goal(goal_id, user, db)
-    return FlashcardDeckOut(**build_deck(db, user.id, goal.id, limit=limit))
+    key = f"flash:v1:{user.id}:{goal.id}:{limit}:{cache.dashboard_version(user.id)}"
+    hit, _fresh = cache.get_swr(key)
+    if isinstance(hit, dict) and "cards" in hit:
+        return FlashcardDeckOut(**hit)
+    payload = build_deck(db, user.id, goal.id, limit=limit)
+    cache.set_swr(key, payload, soft_ttl=90, hard_ttl=600)
+    return FlashcardDeckOut(**payload)
 
 
 @router.get("/goals/{goal_id}/flashcards/{kp_id}/explain", response_model=FlashcardExplainOut)
@@ -382,6 +406,7 @@ def review_flashcard(
             release_practice(db, user, goal, point)
         elif not payload.remembered:
             steer_today(db, user, goal, point, f"「{point.name}」这次没记住，今天继续练。")
+    cache.invalidate_dashboard(user.id, goal.id)
     return FlashcardReviewOut(**reviewed)
 
 
@@ -393,8 +418,11 @@ async def create_quiz(
     user: User = Depends(get_current_user),
 ) -> QuizGenerateOut:
     goal = get_user_goal(goal_id, user, db)
+    limit_user(user.id, "quiz", limit=30, window=60)
     try:
-        result = await generate_quiz(db, user, goal, payload.kp_id, payload.count)
+        result = await generate_quiz(
+            db, user, goal, payload.kp_id, payload.count, kp_ids=payload.kp_ids
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return QuizGenerateOut(**result)
@@ -471,7 +499,7 @@ async def submit_quiz(
 ) -> QuizResultOut:
     goal = get_user_goal(goal_id, user, db)
     try:
-        result = grade_quiz(db, user, goal, payload.quiz_id, payload.answers)
+        result = await grade_quiz(db, user, goal, payload.quiz_id, payload.answers)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     await quiz_service.enrich_explanations(result.get("wrong") or [])

@@ -4,8 +4,7 @@ import router from './router'
 import { notify } from './store'
 import { cancelPendingRequests } from './api'
 import './style.css'
-// 纸感编辑风主题（theme.css）已停用，改用 style.css 的现代 SaaS 风格体系；
-// 保留 theme.css 仅作历史参考，不再参与构建。
+import './ui.css'
 
 const app = createApp(App)
 

@@ -12,12 +12,6 @@ const remember = ref(true)
 const errors = reactive({ username: '', password: '' })
 const form = reactive({ username: '', password: '', nickname: '', school: '', role: 'student' })
 const isRegister = computed(() => mode.value === 'register')
-const degraded = computed(
-  () =>
-    store.health?.status === 'degraded' ||
-    store.health?.database_fallback ||
-    store.health?.database === 'sqlite-fallback'
-)
 
 function switchMode(next) {
   mode.value = next
@@ -54,17 +48,13 @@ async function submit() {
     const data = mode.value === 'login' ? await api.login(payload) : await api.register(payload)
     setSession(data.access_token, data.user, remember.value)
     const isNew = mode.value === 'register'
-    notify(
-      isNew
-        ? '注册成功。先设定一个考试目标，几分钟后就能看到今天该学什么。'
-        : `欢迎回来，${data.user.nickname || data.user.username}`
-    )
+    notify(isNew ? '注册成功' : `欢迎回来，${data.user.nickname || data.user.username}`)
     const campus = data.user?.campus_access
     router.push(
       isNew
         ? campus
           ? { path: '/collab', query: { tab: 'teacher' } }
-          : { path: '/plan', query: { tab: 'goal' } }
+          : { path: '/setup' }
         : '/'
     )
   } catch (e) {
@@ -92,35 +82,13 @@ onMounted(async () => {
         <div class="brand-mark" aria-hidden="true">学</div>
         <div class="brand-lockup">
           <div class="brand-cn">学迹</div>
-          <div class="brand-en">XUEJI · ADAPTIVE COACH</div>
+          <div class="brand-en">XUEJI</div>
         </div>
       </div>
 
-      <p class="login-kicker">自适应 AI 学习教练</p>
-      <h1 class="login-title">今天该学什么<br /><em>按你的弱项排好</em></h1>
-      <p class="login-lede">
-        刷视频容易过眼就忘，问大模型没有下一题。学迹把看课、随堂测、口语跟读和错题复盘连成一条线：
-        打开就知道下一步做什么，做错的会改明天的安排。
-      </p>
-
-      <dl class="login-reasons">
-        <div>
-          <dt>对上你的弱项</dt>
-          <dd>课和题按知识点和错因来匹配，不是随便搜一堆视频。</dd>
-        </div>
-        <div>
-          <dt>一条线走完</dt>
-          <dd>看完立刻练，练完开口跟读，不用在三个应用之间来回切。</dd>
-        </div>
-        <div>
-          <dt>记住你的错</dt>
-          <dd>错题进入错题本，并影响明天的计划；落后只是顺延，不是作废。</dd>
-        </div>
-      </dl>
-
-      <p v-if="degraded" class="login-degraded">
-        云端数据暂时连不上，已改为本地保存，登录和学习功能仍可使用。
-      </p>
+      <p class="login-kicker">AI 学习教练</p>
+      <h1 class="login-title">今天该学什么<br /><em>按弱项排好</em></h1>
+      <p class="login-lede">看课、随堂测、口语与错题复盘连成一条线；做错的会改明天的安排。</p>
     </section>
 
     <section class="login-panel">
@@ -129,9 +97,9 @@ onMounted(async () => {
         <button :class="{ active: isRegister }" type="button" @click="switchMode('register')">注册</button>
       </div>
 
-      <h2>{{ isRegister ? '创建你的账号' : '继续今天的学习' }}</h2>
+      <h2>{{ isRegister ? '注册' : '登录' }}</h2>
       <p class="login-sub">
-        {{ isRegister ? '注册后先设定一个考试目标，几分钟就能看到今天该学什么。' : '登录后直接进入今日闭环：看课、随堂测、口语跟读和复盘。' }}
+        {{ isRegister ? '注册后先设定考试目标。' : '登录后进入今日学习。' }}
       </p>
 
       <form class="login-form" @submit.prevent="submit">
@@ -174,7 +142,6 @@ onMounted(async () => {
               <option value="teacher">教师</option>
               <option value="academic">教务</option>
             </select>
-            <small class="muted">教师和教务登录后可以进入教师工作台、班级报表和教务对接。</small>
           </label>
         </template>
 

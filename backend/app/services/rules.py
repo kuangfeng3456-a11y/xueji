@@ -185,6 +185,8 @@ BKT_SLIP = 0.15
 BKT_LEARN = 0.08
 MASTERY_MAX_STEP = 0.30
 GAIN_ETA = {"study": 0.25, "practice": 0.18, "review": 0.10, "remedial": 0.28, "mock": 0.12}
+# 冲刺情景里「接触一次」的增益：高于单题学习转移，低于一整次精读。
+FORECAST_TOUCH_GAIN = 0.12
 
 # 证据权重 ω（v2.0 文档 5.1）：来源越可信，单次作答对掌握度的影响越大。
 # 反脆弱挑战题 ω=0，由调用方跳过掌握度更新实现（答错不扣分，只记韧性）。

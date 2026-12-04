@@ -1,11 +1,13 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { api } from '../api'
+import { api, peek } from '../api'
 import { store, notify } from '../store'
 
-const loading = ref(true)
+const graphPath = () => (store.currentGoalId ? `/goals/${store.currentGoalId}/graph` : '')
+const _graph = graphPath() ? peek(graphPath()) : null
+const loading = ref(!_graph)
 const syncing = ref(false)
-const graph = ref(null)
+const graph = ref(_graph)
 const filter = ref('all')
 const selectedNode = ref(null)
 const nodeDetail = ref(null)
@@ -32,11 +34,17 @@ async function load() {
     loading.value = false
     return
   }
-  loading.value = true
+  const cached = peek(graphPath())
+  if (cached) {
+    graph.value = cached
+    loading.value = false
+  } else if (!graph.value) {
+    loading.value = true
+  }
   try {
     graph.value = await api.graph(store.currentGoalId)
   } catch (e) {
-    notify(e.message, true)
+    if (!graph.value) notify(e.message, true)
   } finally {
     loading.value = false
   }
@@ -82,7 +90,7 @@ onMounted(load)
     还没有考试目标。请先到 <router-link class="link-btn" to="/goal">目标与资料</router-link> 创建目标。
   </div>
 
-  <div v-else-if="loading" class="empty">正在构建知识图谱...</div>
+  <div v-else-if="loading && !graph" class="empty">正在构建知识图谱...</div>
 
   <div v-else class="stack">
     <div class="hero">

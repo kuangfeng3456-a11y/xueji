@@ -24,6 +24,7 @@ from ..schemas import (
     LoopStepOut,
     MasteryOut,
     MistakeOut,
+    PracticeTodayOut,
     ReplanChange,
     RhythmOut,
     TodayDigestOut,
@@ -31,11 +32,24 @@ from ..schemas import (
     WeekMarkOut,
 )
 from ..services.planner import task_to_dict
+from ..services.practice import daily_progress
+from ..services.practice_coach import today_trail
 from ..services.practice_loop import ensure_assignment_tasks, loop_status
+from ..services.thread import current_thread
+from ..services.round import today_round
 from ..services.rhythm import build_rhythm
 from ..services.rules import calc_streak, days_left
 
 router = APIRouter(tags=["首页与元信息"])
+
+
+def _practice_today_out(payload: Optional[dict]) -> Optional[PracticeTodayOut]:
+    if not payload:
+        return None
+    data = dict(payload)
+    if isinstance(data.get("day"), str):
+        data["day"] = date.fromisoformat(data["day"])
+    return PracticeTodayOut(**data)
 
 
 def _loop_fields(status: dict) -> dict:
@@ -45,6 +59,7 @@ def _loop_fields(status: dict) -> dict:
         "next_step": status.get("next_step") or "",
         "today_digest": TodayDigestOut(**status["today_digest"]) if status.get("today_digest") else None,
         "assignments": [AssignmentBrief(**item) for item in status.get("assignments") or []],
+        "practice_today": _practice_today_out(status.get("practice_today")),
     }
 
 def _review_suggestion(
@@ -69,6 +84,20 @@ def _review_suggestion(
     return " ".join(bits) or "已记录今日复盘，明天会按你的节奏继续排任务。"
 
 
+def _practice_review_note(completed: int, target: int, trail_reason: str = "") -> str:
+    if target <= 0:
+        return trail_reason or ""
+    if completed >= target:
+        note = f"今天独立完成已经到 {completed}/{target}。"
+    elif completed:
+        note = f"今天独立完成 {completed}/{target}，还差 {target - completed} 项。"
+    else:
+        note = f"今天还没有计入独立完成，目标是 {target} 项。先回想再核对的才计入，只对照提示的不算。"
+    if trail_reason:
+        return f"{trail_reason} {note}".strip()
+    return note
+
+
 def _task_stats_for_day(db: Session, user_id: int, goal_id: int, day_value: date) -> tuple:
     rows = db.scalars(
         select(Task).where(
@@ -89,6 +118,27 @@ def _task_stats_for_day(db: Session, user_id: int, goal_id: int, day_value: date
 
 def _daily_review_out(db: Session, row: DailyReview) -> DailyReviewOut:
     done, total, planned, done_minutes = _task_stats_for_day(db, row.user_id, row.goal_id, row.day)
+    progress = daily_progress(db, row.user_id, row.goal_id, row.day)
+    suggestion = _review_suggestion(row.energy, row.next_pace or "same", done, total)
+    trail_reason = ""
+    owner = db.get(User, row.user_id)
+    goal = db.get(Goal, row.goal_id)
+    if owner is not None and goal is not None:
+        trail_reason = (today_trail(db, owner, goal, row.day).get("reason") or "")
+    from ..services.practice_teach import teachback_progress
+
+    taught = teachback_progress(db, row.user_id, row.goal_id, row.day)
+    teach_line = taught.get("teachback_line") or ""
+    if taught.get("teachback_passed") or taught.get("teachback_pending"):
+        teach_line = (
+            f"今天已讲清 {taught.get('teachback_passed') or 0} 个点"
+            + (f"，还有 {taught.get('teachback_pending')} 个待讲。" if taught.get("teachback_pending") else "。")
+        )
+    practice_note = _practice_review_note(progress["completed"], progress["target"], trail_reason)
+    if teach_line:
+        practice_note = f"{practice_note} {teach_line}".strip()
+    if practice_note:
+        suggestion = (suggestion + " " + practice_note).strip()
     return DailyReviewOut(
         id=row.id,
         day=row.day,
@@ -96,10 +146,12 @@ def _daily_review_out(db: Session, row: DailyReview) -> DailyReviewOut:
         hard_note=row.hard_note or "",
         extra_learned=row.extra_learned or "",
         next_pace=row.next_pace or "same",
-        suggestion=_review_suggestion(row.energy, row.next_pace or "same", done, total),
+        suggestion=suggestion,
         completed_tasks=done,
         planned_minutes=planned,
         done_minutes=done_minutes,
+        practice_completed=progress["completed"],
+        practice_target=progress["target"],
         updated_at=row.updated_at or row.created_at,
     )
 
@@ -132,7 +184,7 @@ def _recent_changes(db: Session, user_id: int, goal_id: int) -> List[ReplanChang
 
 
 @router.get("/dashboard", response_model=DashboardOut)
-async def dashboard(
+def dashboard(
     goal_id: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -461,3 +513,39 @@ def meta() -> dict:
             "obs": "configured" if obs_ok else "not_configured",
         },
     }
+
+
+@router.get("/thread")
+def read_thread(
+    goal_id: Optional[int] = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """全站顶栏读的那一处。和首页、聊天用的是同一批任务。"""
+    if goal_id is not None:
+        goal = get_user_goal(goal_id, user, db)
+    else:
+        goal = db.scalar(
+            select(Goal).where(Goal.user_id == user.id).order_by(Goal.created_at.desc()).limit(1)
+        )
+    if goal is None:
+        return {"state": "idle"}
+    return current_thread(db, user, goal)
+
+
+@router.get("/round")
+def read_round(
+    goal_id: Optional[int] = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """一天一轮。上课、计时、做题、订正读的是同一次进度。"""
+    if goal_id is not None:
+        goal = get_user_goal(goal_id, user, db)
+    else:
+        goal = db.scalar(
+            select(Goal).where(Goal.user_id == user.id).order_by(Goal.created_at.desc()).limit(1)
+        )
+    if goal is None:
+        return {"phase": "idle", "steps": []}
+    return today_round(db, user, goal)

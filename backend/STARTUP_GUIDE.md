@@ -1,374 +1,87 @@
-# 🚀 学迹项目快速操作手册
+# 学迹 · 组委会华为云联调手册
 
-## 启动状态
+组委会测试要求：**业务数据落在华为云 RDS**，`/api/health` 的 `database` 应为 `rds`。
 
-✅ **后端服务已启动**
-
-```
-地址: http://127.0.0.1:8000
-状态: 运行中
-进程: uvicorn (Python FastAPI)
-```
-
----
-
-## 🌐 访问地址
-
-| 应用 | 地址 | 说明 |
-|------|------|------|
-| **前端主页** | http://127.0.0.1:8000 | 学迹 AI 学习教练 |
-| **API 文档** | http://127.0.0.1:8000/docs | Swagger UI（交互式） |
-| **API 文档** | http://127.0.0.1:8000/redoc | ReDoc（只读） |
-| **健康检查** | http://127.0.0.1:8000/api/health | 服务状态 |
-
----
-
-## 🔐 演示账号
-
-| 字段 | 值 |
-|------|-----|
-| 用户名 | `demo` |
-| 密码 | 由 `python -m app.seed` 生成并打印；仓库中不保存固定口令 |
-
-> 需要固定口令时，先设置环境变量 `SEED_DEMO_PASSWORD`，再执行 `python -m app.seed --reset`。
-> 想让登录页显示演示账号提示，额外设置 `DEMO_HINT="demo / <密码>"`；商用部署两个变量都留空。
-
----
-
-## ⚡ 三个关键操作
-
-### 1️⃣ 配置外部题库（一键完成）
+## 1. 准备 `backend/.env.cloud`
 
 ```bash
 cd backend
-python setup_external_qbank.py --configure
+copy .env.cloud.example .env.cloud   # Windows
+# cp .env.cloud.example .env.cloud  # macOS / Linux
 ```
 
-**交互步骤**：
-1. 输入题库 API 地址（如 `https://api.example.com/questions`）
-2. 输入 API 密钥（可选）
-3. 输入超时时间（默认 8 秒）
+至少填写：
 
-配置自动保存到 `.env` 文件。
+| 变量 | 说明 |
+| --- | --- |
+| `HUAWEICLOUD_SDK_AK` / `HUAWEICLOUD_SDK_SK` | IAM 访问密钥 |
+| `CLOUD_PROJECT_ID` | 区域项目 ID（如 cn-north-4） |
+| `CLOUD_REGION` | 默认 `cn-north-4` |
+| `RDS_HOST` | RDS 公网地址 |
+| `RDS_PORT` / `RDS_USER` / `RDS_PASSWORD` / `RDS_DATABASE` | 库连接 |
 
----
-
-### 2️⃣ 测试题库连接
+若实例已存在但本机连不上，可在填好 AK/SK 与安全组后执行：
 
 ```bash
-# 使用配置文件中的设置
-python setup_external_qbank.py --check
-
-# 或指定 URL 和 Key 进行测试
-python setup_external_qbank.py --test \
-  https://your-api.com/questions \
-  your_api_key
+python scripts/reconnect_rds.py
 ```
 
-**预期输出**：
-```
-✓ 连接成功！
-  HTTP 状态码：200
-  返回题数：5
-  响应时间：234.5ms
-```
+脚本会绑定/确认公网 EIP，并把当前出口 IP 放行到安全组 3306，写回 `RDS_HOST`。
 
----
-
-### 3️⃣ 使用系统
-
-1. 打开 [http://127.0.0.1:8000](http://127.0.0.1:8000)
-2. 使用 `python -m app.seed` 输出的账号登录（默认用户名 demo）
-3. 创建学习目标或进入已有目标
-4. **选择知识点** → **点击出题**
-5. 题目将从外部题库获取（或自动降级）
-
----
-
-## 📡 API 快速参考
-
-### 登录
+计费资源释放后，评委或队员用同一条命令把 RDS、DCS、ELB 和云主机建回来。VPC、子网、安全组、密钥对以及 `.env.cloud` 里的口令要留下，脚本不会覆盖整份配置。
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"username":"demo","password":"<seed 输出的密码>"}'
-```
-
-响应包含 `access_token`，用于后续请求的 Authorization 头。
-
-### 获取目标列表
-
-```bash
-curl http://127.0.0.1:8000/api/goals \
-  -H "Authorization: Bearer YOUR_JWT_TOKEN"
-```
-
-### 出题（核心操作）
-
-```bash
-curl -X POST http://127.0.0.1:8000/api/goals/{goal_id}/quiz/generate \
-  -H "Authorization: Bearer YOUR_JWT_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "kp_id": 1,           # 知识点 ID
-    "count": 5            # 需要的题数
-  }'
-```
-
-### 获取题库信息
-
-```bash
-curl http://127.0.0.1:8000/api/goals/{goal_id}/question-banks/info \
-  -H "Authorization: Bearer YOUR_JWT_TOKEN"
-```
-
-### 完整 API 文档
-
-访问 [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)，可在浏览器中交互式调用所有 API。
-
----
-
-## 🔧 系统管理
-
-### 查看运行日志
-
-```bash
-# 实时日志（需另开终端）
 cd backend
-tail -f logs/app.log
-
-# 或从 Kiro 进程输出查看
-# （按照 Kiro 的 get_process_output 工具）
+python scripts/reproduce_cloud.py
 ```
 
-### 重启服务
+- 同一华为云账号、且 RDS 仍在回收站（默认保留 7 天）：恢复 `xueji-mysql`，演示数据还在。恢复成功后不要执行 `python -m app.seed --reset`。
+- 评委使用自己的账号，或回收站已经没有这台库：按 MySQL 8.0、`rds.mysql.x1.large.2`、40GB 新建空库，再在仓库根目录执行 `start.bat` 导入演示数据。
+- Redis 5.0 不能直接绑公网，脚本会创建 DCS 并用 ELB 放出 6379。
+- 云主机规格 `s6.small.1`，系统 Ubuntu 22.04，装好当前仓库的后端和前端。公网地址每次重建都会变，写在 `backend/.xueji-app.addr`。
+- 验收看 `GET /api/health`：`database` 为 `rds`，`cache` 为 `redis`。
+
+评委自己的账号：把 `.env.cloud.example` 复制为 `backend/.env.cloud`，填入该账号的 AK/SK、项目 ID、VPC、子网、安全组，再执行上面的命令。不要执行 `provision_cloud.py --apply`，它会整份覆盖 `.env.cloud`。
+
+## 2. 一键启动
+
+仓库根目录：
+
+```bat
+start.bat
+```
+
+或：
 
 ```bash
-# 停止（在后端服务的终端按 Ctrl+C）
-# 然后重启
-cd backend
-python run.py --port 8000
+chmod +x start.sh && ./start.sh
 ```
 
-### 改变服务端口
+脚本会：安装 `requirements.txt` + `requirements-cloud.txt` → 向 **RDS** 写入演示数据 → 启动服务。  
+未找到 `.env.cloud` 时直接退出，避免误跑到本机 SQLite。
 
-```bash
-python run.py --port 9000  # 使用 9000 端口
-```
+## 3. 验收标准
 
-### 查看配置信息
+| 检查 | 期望 |
+| --- | --- |
+| 打开 http://127.0.0.1:8000 | 登录页可打开 |
+| 账号 | `demo` / `demo1234` |
+| `GET /api/health` | `"database":"rds"` |
+| 系统接入页 | RDS 状态正常，显示延迟与版本 |
+| 顶栏 | 学习数据 · 云端已同步（或等价云同步文案） |
 
-```bash
-python -c "
-from app.config import settings
-print('=== 当前配置 ===')
-print(f'数据库：{settings.DATABASE_URL.split(\"@\")[0]}')
-print(f'缓存：{settings.REDIS_URL or \"内存缓存\"}')
-print(f'LLM 模型：{settings.LLM_MODEL}')
-print(f'外部题库：{settings.QUESTION_BANK_API_URL or \"未配置\"}')
-"
-```
+交互文档：http://127.0.0.1:8000/docs
 
----
+## 4. 安全组
 
-## 🐛 常见问题
+本机（或组委会出口 IP）必须能访问 RDS `3306`。换网络后若超时，再跑一次 `python scripts/reconnect_rds.py`。
 
-### Q: 访问首页显示乱码？
+## 5. 可选云能力
 
-**A**: 刷新页面即可。这是编码初始化的问题，已自动处理。
+| 能力 | 配置 | 未开通时 |
+| --- | --- | --- |
+| DCS Redis | `REDIS_HOST` 等 | 内存缓存，页面如实标注 |
+| OCR / SIS / OBS | 对应 endpoint 与 SDK | `not_configured` / 浏览器降级 |
+| DeepSeek 文案 | `LLM_*` | 规则引擎兜底 |
 
-### Q: 数据库无法连接？
-
-**A**: 系统已自动降级到本地 SQLite。这是正常的。
-
-要使用云 MySQL，需要：
-1. MySQL 服务已启动
-2. 在 `.env` 中配置 `DATABASE_URL`
-3. 重启后端
-
-### Q: Redis 连接失败？
-
-**A**: 系统已自动使用内存缓存。这是正常的。
-
-要启用 Redis：
-1. Redis 服务已启动
-2. 在 `.env` 中配置 `REDIS_URL`
-3. 重启后端
-
-### Q: 外部题库出题速度慢？
-
-**A**: 这是正常的，网络延迟会增加响应时间。可以：
-1. 检查外部题库 API 的响应时间
-2. 启用 Redis 缓存以加速
-3. 调整超时时间
-
-### Q: 出题返回的是本地题库而不是外部题库？
-
-**A**: 检查以下几点：
-1. 是否配置了外部题库（运行 `setup_external_qbank.py --check`）
-2. 后端是否已重启（配置后必须重启）
-3. 外部题库 API 是否真的可达（运行测试）
-4. 返回的题目知识点是否与请求一致
-
-### Q: 如何切换回本地题库？
-
-**A**: 修改 `.env` 文件注释掉外部题库设置，然后重启：
-
-```env
-# QUESTION_BANK_API_URL=...
-PRIMARY_QUESTION_BANK=local
-```
-
----
-
-## 📊 系统架构简图
-
-```
-┌─────────────────────────────────────┐
-│         浏览器前端 (Vue 3)           │
-│   http://127.0.0.1:8000            │
-└──────────────────┬──────────────────┘
-                   │ HTTP/REST API
-                   ↓
-┌─────────────────────────────────────┐
-│      后端服务 (FastAPI)              │
-│   http://127.0.0.1:8000             │
-│                                      │
-│  ┌───────────────────────────────┐ │
-│  │  出题逻辑 (quiz.py)           │ │
-│  │  优先级:                      │ │
-│  │  1. 外部题库 ⭐              │ │
-│  │  2. 内置题库                 │ │
-│  │  3. LLM 补题                 │ │
-│  │  4. 规则兜底                 │ │
-│  └───────────────────────────────┘ │
-│                  ↓                   │
-│  ┌───────────────────────────────┐ │
-│  │  数据库 (SQLite/MySQL)        │ │
-│  │  缓存 (Redis/内存)            │ │
-│  └───────────────────────────────┘ │
-└──────────────────┬──────────────────┘
-                   │
-        ┌──────────┴──────────┐
-        ↓                     ↓
-┌───────────────┐    ┌──────────────────┐
-│ 外部题库 API  │    │ LLM (DeepSeek)   │
-│ (用户配置)    │    │ (可选)           │
-└───────────────┘    └──────────────────┘
-```
-
----
-
-## 🎯 工作流示例
-
-### 场景：登录 → 创建目标 → 出题
-
-#### 步骤 1: 登录
-
-```bash
-curl -X POST http://127.0.0.1:8000/api/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"username":"demo","password":"<seed 输出的密码>"}'
-
-# 返回：{"access_token":"...","token_type":"bearer"}
-```
-
-#### 步骤 2: 获取目标
-
-```bash
-curl http://127.0.0.1:8000/api/goals \
-  -H "Authorization: Bearer ACCESS_TOKEN"
-
-# 返回目标列表，记下 goal_id（如 1）
-```
-
-#### 步骤 3: 获取知识点
-
-```bash
-curl http://127.0.0.1:8000/api/goals/1/knowledge-points \
-  -H "Authorization: Bearer ACCESS_TOKEN"
-
-# 返回知识点列表，记下 kp_id（如 5）
-```
-
-#### 步骤 4: 出题
-
-```bash
-curl -X POST http://127.0.0.1:8000/api/goals/1/quiz/generate \
-  -H "Authorization: Bearer ACCESS_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"kp_id":5,"count":3}'
-
-# 返回 3 道题，来源自外部题库（或自动降级）
-```
-
----
-
-## 📈 监控与统计
-
-### 查看 API 调用统计
-
-```bash
-# 从日志中统计出题次数
-grep "quiz/generate" backend/logs/app.log | wc -l
-
-# 查看平均响应时间
-grep "quiz/generate" backend/logs/app.log | \
-  awk '{print $NF}' | \
-  sort -n | \
-  awk '{sum+=$1; count++} END {print "平均响应时间: " sum/count "ms"}'
-```
-
-### 监控题库来源分布
-
-```bash
-# 统计外部题库命中率
-grep "source.*external" backend/logs/app.log | wc -l
-grep "source.*local" backend/logs/app.log | wc -l
-grep "source.*llm" backend/logs/app.log | wc -l
-```
-
----
-
-## 🚀 生产部署
-
-### Docker 启动（可选）
-
-```bash
-# 构建镜像
-docker build -t xueji:latest .
-
-# 启动容器
-docker run -d \
-  -p 8000:8000 \
-  -e DATABASE_URL=mysql+pymysql://user:pass@mysql:3306/xueji \
-  -e REDIS_URL=redis://redis:6379/0 \
-  -e QUESTION_BANK_API_URL=https://your-api.com/questions \
-  --name xueji \
-  xueji:latest
-```
-
-### 环境变量清单
-
-必填：
-- `QUESTION_BANK_API_URL` - 外部题库地址
-
-可选：
-- `DATABASE_URL` - 数据库连接（默认 SQLite）
-- `REDIS_URL` - Redis 缓存（默认内存缓存）
-- `LLM_BASE_URL` - LLM 服务地址
-- `LLM_API_KEY` - LLM 密钥
-
----
-
-## 📞 获得帮助
-
-1. **查看日志**：`tail -f backend/logs/app.log`
-2. **API 文档**：http://127.0.0.1:8000/docs
-3. **健康检查**：curl http://127.0.0.1:8000/api/health
-4. **配置检查**：`python backend/setup_external_qbank.py --check`
-
----
-
-**现在可以开始使用学迹系统了！🎉**
+主链路（计划、错题、周报、驾驶舱、漏洞地图等）在 **仅 RDS** 时即可完整复现。

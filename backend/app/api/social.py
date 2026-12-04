@@ -17,8 +17,11 @@ from ..schemas import (
     ClassDashboardOut,
     ClassJoin,
     ClassMemberProfile,
+    DirectMessageIn,
+    FriendRequestIn,
     UserOut,
 )
+from ..services import direct_chat
 from ..services.social import build_class_dashboard, buddy_profiles, class_members, member_profile
 
 router = APIRouter(tags=["班级看板与学习搭子"])
@@ -222,6 +225,73 @@ def add_buddy(
     profile = member_profile(db, buddy)
     profile["is_me"] = False
     return BuddyProfile(**profile)
+
+
+@router.get("/friends")
+def friend_inbox(db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> dict:
+    return direct_chat.inbox(db, user)
+
+
+@router.post("/friends/requests", status_code=201)
+def create_friend_request(
+    payload: FriendRequestIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    try:
+        return direct_chat.send_request(db, user, payload.username)
+    except ValueError as exc:
+        missing = "没有找到" in str(exc)
+        raise HTTPException(status_code=404 if missing else 400, detail=str(exc)) from exc
+
+
+@router.post("/friends/requests/{request_id}/accept")
+def accept_friend_request(
+    request_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    try:
+        return direct_chat.accept_request(db, user, request_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/friends/requests/{request_id}/reject")
+def reject_friend_request(
+    request_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    try:
+        return direct_chat.reject_request(db, user, request_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/friends/chats/{chat_id}/messages")
+def friend_messages(
+    chat_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    try:
+        return direct_chat.messages_of(db, user, chat_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@router.post("/friends/chats/{chat_id}/messages", status_code=201)
+def post_friend_message(
+    chat_id: int,
+    payload: DirectMessageIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    try:
+        return direct_chat.send_message(db, user, chat_id, payload.text)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @router.delete("/buddies/{buddy_id}", status_code=204)

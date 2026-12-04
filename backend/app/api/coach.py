@@ -20,6 +20,7 @@ from ..services.coach_memory import (
 )
 from ..services.practice_loop import close_coaching
 from ..services.qa import answer_question
+from ..services.throttle import limit_user
 
 router = APIRouter(prefix="/coach", tags=["语音问答"])
 
@@ -46,6 +47,7 @@ async def ask(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> AskOut:
+    limit_user(user.id, "coach", limit=30, window=60)
     goal: Optional[Goal] = None
     if payload.goal_id is not None:
         goal = db.get(Goal, payload.goal_id)

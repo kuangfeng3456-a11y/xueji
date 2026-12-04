@@ -13,6 +13,7 @@ from app.models import (
     Task,
     User,
 )
+from app.services import direct_chat
 from app.services import social as social_service
 
 
@@ -333,14 +334,17 @@ def _create_class(api, token, name="高三一班", description="备考"):
 
 
 def test_class_brief_handles_missing_owner(db, db_user_goal):
+    from tests.fk_support import relaxed_foreign_keys
+
     user, _ = db_user_goal
     school_class = SchoolClass(
         name="孤儿班", description="", owner_id=999999, invite_code="ORPHAN"
     )
-    db.add(school_class)
-    db.flush()
-    db.add(ClassMember(class_id=school_class.id, user_id=user.id, role="student"))
-    db.commit()
+    with relaxed_foreign_keys(db):
+        db.add(school_class)
+        db.flush()
+        db.add(ClassMember(class_id=school_class.id, user_id=user.id, role="student"))
+        db.commit()
 
     brief = social_api._class_brief(db, school_class, user)
 
@@ -664,6 +668,127 @@ def test_buddy_flow(api, auth):
     )
     assert removed.status_code == 204
     assert len(api("GET", "/api/buddies", token=auth["token"]).json()) == 1
+
+
+def test_friend_request_must_be_accepted_before_chat(api, auth):
+    friend = _register(api, "wechat01", "微信好友")
+
+    sent = api(
+        "POST",
+        "/api/friends/requests",
+        token=auth["token"],
+        json={"username": "wechat01"},
+    )
+    assert sent.status_code == 201, sent.text
+    body = sent.json()
+    assert body["status"] == "pending"
+    request_id = body["request_id"]
+
+    inbox = api("GET", "/api/friends", token=friend["access_token"]).json()
+    assert inbox["incoming"][0]["username"] == "tester"
+    assert inbox["chats"] == []
+
+    blocked = api(
+        "POST",
+        "/api/friends/chats/1/messages",
+        token=auth["token"],
+        json={"text": "在吗"},
+    )
+    assert blocked.status_code == 403
+
+    accepted = api(
+        "POST",
+        "/api/friends/requests/%d/accept" % request_id,
+        token=friend["access_token"],
+    )
+    assert accepted.status_code == 200, accepted.text
+    chat_id = accepted.json()["chat_id"]
+
+    posted = api(
+        "POST",
+        "/api/friends/chats/%d/messages" % chat_id,
+        token=auth["token"],
+        json={"text": "在吗"},
+    )
+    assert posted.status_code == 201, posted.text
+
+    thread = api(
+        "GET",
+        "/api/friends/chats/%d/messages" % chat_id,
+        token=friend["access_token"],
+    ).json()
+    assert thread["messages"][0]["text"] == "在吗"
+    assert thread["messages"][0]["mine"] is False
+
+    reply = api(
+        "POST",
+        "/api/friends/chats/%d/messages" % chat_id,
+        token=friend["access_token"],
+        json={"text": "在的"},
+    )
+    assert reply.status_code == 201
+    mine = api(
+        "GET",
+        "/api/friends/chats/%d/messages" % chat_id,
+        token=friend["access_token"],
+    ).json()
+    assert [item["text"] for item in mine["messages"]] == ["在吗", "在的"]
+    assert mine["messages"][1]["mine"] is True
+
+
+def test_mutual_friend_request_accepts_immediately(api, auth):
+    friend = _register(api, "wechat02", "互相加")
+    first = api(
+        "POST",
+        "/api/friends/requests",
+        token=friend["access_token"],
+        json={"username": "tester"},
+    )
+    assert first.status_code == 201
+    second = api(
+        "POST",
+        "/api/friends/requests",
+        token=auth["token"],
+        json={"username": "wechat02"},
+    )
+    assert second.status_code == 201, second.text
+    assert second.json()["status"] == "friends"
+    assert second.json()["chat_id"]
+
+
+def test_today_card_without_task_still_names_the_exam(db):
+    user = _make_user(db, "idle_exam", "空")
+    _make_goal(db, user, name="考研数学")
+    db.commit()
+
+    card = direct_chat.today_card(db, user, reveal_task=False)
+
+    assert card["state"] == "idle"
+    assert card["exam"] == "考研数学"
+    assert "task_id" not in card
+
+
+def test_friend_inbox_shares_today_task_but_not_the_task_id(db):
+    me = _make_user(db, "study_me", "我")
+    peer = _make_user(db, "study_peer", "搭子")
+    my_goal = _make_goal(db, me)
+    peer_goal = _make_goal(db, peer)
+    _add_task(db, me, my_goal, date.today(), "pending", "我的阅读")
+    _add_task(db, peer, peer_goal, date.today(), "pending", "他的听力")
+    db.add(Buddy(user_id=me.id, buddy_id=peer.id))
+    db.add(Buddy(user_id=peer.id, buddy_id=me.id))
+    db.commit()
+
+    payload = direct_chat.inbox(db, me)
+
+    assert payload["mine"]["task_title"] == "我的阅读"
+    assert payload["mine"]["state"] == "pending"
+    assert payload["mine"]["task_id"]
+    chat = payload["chats"][0]
+    assert chat["study"]["task_title"] == "他的听力"
+    assert chat["study"]["state"] == "pending"
+    assert chat["study"]["exam"] == "CET-4"
+    assert "task_id" not in chat["study"]
 
 
 def test_remove_buddy_is_idempotent(api, auth):

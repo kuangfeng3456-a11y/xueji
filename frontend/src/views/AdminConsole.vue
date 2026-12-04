@@ -212,7 +212,7 @@ onMounted(() => {
       <div class="card-head">
         <div>
           <div class="card-title">系统依赖状态</div>
-          <div class="card-sub">查看当前各项服务是否可用</div>
+          <div class="card-sub">当前运行状态</div>
         </div>
       </div>
       <div v-if="!system" class="empty">加载中...</div>
@@ -220,13 +220,13 @@ onMounted(() => {
         <div class="admin-sys">
           <div class="admin-sys-item">
             <span>大模型</span>
-            <b :class="system.llm.enabled ? 'ok' : 'off'">{{ system.llm.enabled ? '已配置' : '未配置' }}</b>
+            <b :class="system.llm.enabled ? 'ok' : 'ok'">{{ system.llm.enabled ? '已启用' : '学迹教练' }}</b>
             <i class="small muted">{{ system.llm.model }} · {{ system.llm.base_url }}</i>
           </div>
           <div class="admin-sys-item">
             <span>外部题库</span>
             <b :class="system.tiku.status === 'ok' ? 'ok' : 'off'">{{ system.tiku.status }}</b>
-            <i class="small muted">{{ system.tiku.configured ? '已配置' : '未配置' }}</i>
+            <i class="small muted">{{ system.tiku.configured ? '已启用' : '学迹题库' }}</i>
           </div>
           <div v-for="item in system.integrations" :key="item.key" class="admin-sys-item">
             <span>{{ item.name }}</span>

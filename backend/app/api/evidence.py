@@ -12,6 +12,7 @@ from ..schemas import (
     EvidenceOut,
 )
 from ..services.cognitive_load import apply_load, compute_load
+from ..services.data_status import attach_status
 from ..services.evidence import list_evidence
 
 router = APIRouter(tags=["证据链与认知负荷"])
@@ -35,8 +36,16 @@ def cognitive_load(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> CognitiveLoadOut:
+    from datetime import date
+
+    from ..services.readiness import load_cockpit_rows
+
     goal = get_user_goal(goal_id, user, db)
-    return CognitiveLoadOut(**compute_load(db, user, goal))
+    rows = load_cockpit_rows(user.id, goal.id, date.today())
+    data = attach_status(
+        db, user.id, goal.id, compute_load(db, user, goal, rows=rows), samples=rows["samples"]
+    )
+    return CognitiveLoadOut(**data)
 
 
 @router.post("/goals/{goal_id}/cognitive-load/apply")

@@ -8,7 +8,9 @@ from ..deps import get_current_user, get_user_goal
 from ..models import User
 from ..schemas import RiskOut
 from ..services.evidence import record_evidence
-from ..services.readiness import build_risks, resolve_risk
+from datetime import date
+
+from ..services.readiness import build_risks, load_cockpit_rows, resolve_risk
 
 router = APIRouter(tags=["风险救援中心"])
 
@@ -20,7 +22,8 @@ def risks(
     user: User = Depends(get_current_user),
 ) -> List[RiskOut]:
     goal = get_user_goal(goal_id, user, db)
-    return [RiskOut(**risk) for risk in build_risks(db, user, goal)]
+    rows = load_cockpit_rows(user.id, goal.id, date.today())
+    return [RiskOut(**risk) for risk in build_risks(db, user, goal, rows=rows)]
 
 
 @router.post("/goals/{goal_id}/risks/{code}/resolve")

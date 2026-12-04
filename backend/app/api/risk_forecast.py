@@ -10,6 +10,7 @@ from ..deps import get_current_user, get_user_goal
 from ..models import KnowledgePoint, RiskPrediction, User
 from ..schemas import RiskFeedbackIn, RiskForecastOut, RiskVerifyIn
 from ..services import risk_forecast
+from ..services.data_status import attach_status
 from ..services.probes import generate_probes, probe_to_dict
 
 router = APIRouter(tags=["知识漏洞预警"])
@@ -24,7 +25,9 @@ def risk_forecast_list(
     user: User = Depends(get_current_user),
 ) -> RiskForecastOut:
     goal = get_user_goal(goal_id, user, db)
-    data = risk_forecast.list_risks(db, user, goal, high=high, medium=medium)
+    data = attach_status(
+        db, user.id, goal.id, risk_forecast.list_risks(db, user, goal, high=high, medium=medium)
+    )
     return RiskForecastOut(**data)
 
 

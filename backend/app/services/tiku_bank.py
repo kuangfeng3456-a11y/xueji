@@ -74,13 +74,15 @@ class TikuBankClient:
         self.timeout = max(
             1.0, min(float(timeout if timeout is not None else settings.TIKU_ADAPTER_TIMEOUT), 30.0)
         )
+        # 连接阶段单独缩短，避免题库进程挂掉时每个知识点都空等到总超时
+        self._http_timeout = httpx.Timeout(self.timeout, connect=min(2.0, self.timeout))
 
     # ---------------------------------------------------------------- 鉴权
 
     async def _login(self) -> str:
         if not self.base_url:
             raise TikuBankError("题库地址未配置（TIKU_ADAPTER_URL）")
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with httpx.AsyncClient(timeout=self._http_timeout) as client:
             response = await client.get(
                 f"{self.base_url}/adapter-service/user/login",
                 params={"username": self.username, "password": self.password},
@@ -116,7 +118,7 @@ class TikuBankClient:
         for attempt in (0, 1):
             token = await self.token(refresh=attempt > 0)
             headers = {"Authorization": token, "Accept": "application/json"}
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(timeout=self._http_timeout) as client:
                 response = await client.request(
                     method, url, headers=headers, params=params, json=json_body
                 )
@@ -393,15 +395,26 @@ async def resolve_course(point_name: str) -> Optional[str]:
 
 async def coverage(point_names: List[str]) -> Dict:
     """统计题库对给定知识点的覆盖：每个知识点有多少题（含模糊解析）。"""
+    import asyncio
+
     result: Dict[str, Dict] = {}
     if not configured():
         return {"status": "not_configured", "points": result}
+    client = get_client()
+    # 先探活：挂掉时立刻返回，避免按知识点串行把页面拖死
+    if hasattr(client, "health"):
+        try:
+            health = await asyncio.wait_for(client.health(), timeout=2.5)
+            if (health or {}).get("status") != "ok":
+                return {"status": (health or {}).get("status") or "error", "points": result}
+        except Exception:  # noqa: BLE001
+            return {"status": "unreachable", "points": result}
     for name in point_names:
         if not name:
             continue
         try:
             course = await resolve_course(name)
-            total = await get_client().count_by_course(course) if course else 0
+            total = await client.count_by_course(course) if course else 0
         except Exception:  # noqa: BLE001
             total = 0
         result[name] = {"count": total, "covered": total > 0}

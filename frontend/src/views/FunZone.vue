@@ -1,8 +1,9 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { api } from '../api'
+import { api, peek } from '../api'
 import { store, notify } from '../store'
 import DetailModal from '../components/DetailModal.vue'
+import RoundBoard from '../components/RoundBoard.vue'
 
 const kinds = ref([])
 const contents = ref({})
@@ -49,13 +50,18 @@ async function loadOne(kind) {
 }
 
 async function load() {
-  loading.value = true
+  const cached = peek('/entertainment/kinds')
+  if (cached?.kinds?.length) {
+    kinds.value = cached.kinds
+    loading.value = false
+  } else {
+    loading.value = true
+  }
   try {
     const data = await api.entertainmentKinds()
     kinds.value = data.kinds
-    for (const kind of kinds.value) {
-      await loadOne(kind.key)
-    }
+    loading.value = false
+    await Promise.all(kinds.value.map((kind) => loadOne(kind.key)))
   } catch (e) {
     notify(e.message, true)
   } finally {
@@ -122,6 +128,7 @@ onMounted(() => {
 
 <template>
   <div class="stack">
+    <RoundBoard place="rest" />
     <div class="hero">
       <h1>娱乐放松 · 真实联网内容</h1>
       <p>
@@ -138,7 +145,7 @@ onMounted(() => {
         </div>
         <div class="hero-meta-item">
           <strong>{{ errorCount }}</strong>
-          <span>暂时不可用</span>
+          <span>待刷新</span>
         </div>
         <div class="hero-meta-item">
           <strong>6</strong>
@@ -160,7 +167,7 @@ onMounted(() => {
       </button>
     </div>
 
-    <div v-if="loading" class="empty">正在并发请求外部内容源...</div>
+    <div v-if="loading && !kinds.length" class="empty">正在打开休息页...</div>
 
     <div v-else class="grid grid-3">
       <div
@@ -181,7 +188,7 @@ onMounted(() => {
         <div class="card-sub">{{ kind.desc }}</div>
 
         <div v-if="contents[kind.key]?.status === 'error'" class="fun-error">
-          外部接口暂不可用：{{ contents[kind.key].error }}
+          这条内容稍后更新
         </div>
         <template v-else-if="contents[kind.key]">
           <img

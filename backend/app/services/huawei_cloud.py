@@ -9,6 +9,30 @@ import time
 from typing import Dict, List
 
 REGION = os.getenv("CLOUD_REGION", "cn-north-4")
+_DIRECT_CONNECTION = False
+
+
+def use_direct_connection() -> None:
+    """云 API 不走系统代理。
+
+    本机代理会把 rds/dcs 域名转到 127.0.0.1，TLS 握手被直接断开；
+    同一域名不经代理可以连上。只改华为云 SDK 自己的 Session。
+    """
+    global _DIRECT_CONNECTION
+    if _DIRECT_CONNECTION:
+        return
+    from huaweicloudsdkcore.http.http_client import HttpClient
+
+    original = HttpClient._init_session
+
+    def _init_session(self):
+        session = original(self)
+        session.trust_env = False
+        session.proxies.clear()
+        return session
+
+    HttpClient._init_session = _init_session
+    _DIRECT_CONNECTION = True
 
 
 def _credentials():
@@ -19,6 +43,7 @@ def _credentials():
 
 
 def _clients():
+    use_direct_connection()
     from huaweicloudsdkcore.auth.credentials import BasicCredentials
     from huaweicloudsdkcore.region.region import Region
     from huaweicloudsdkrds.v3 import RdsClient

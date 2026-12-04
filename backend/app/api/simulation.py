@@ -5,6 +5,7 @@ from ..database import get_db
 from ..deps import get_current_user, get_user_goal
 from ..models import User
 from ..schemas import SimulationOut
+from ..services.data_status import attach_status
 from ..services.evidence import record_evidence
 from ..services.simulation import build_simulation
 
@@ -18,7 +19,7 @@ def simulate(
     user: User = Depends(get_current_user),
 ) -> SimulationOut:
     goal = get_user_goal(goal_id, user, db)
-    result = build_simulation(db, user, goal)
+    result = attach_status(db, user.id, goal.id, build_simulation(db, user, goal))
     record_evidence(
         db,
         user.id,

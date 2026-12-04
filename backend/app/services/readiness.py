@@ -1,24 +1,119 @@
 """准备度、备考风险识别与风险救援。"""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..database import SessionLocal
 from ..models import (
     Goal,
     KnowledgeGap,
     KnowledgePoint,
+    LearningExperiment,
     Mastery,
     ReplanLog,
     Task,
     User,
     Violation,
 )
+from .data_status import practice_samples
 from .rules import clamp, days_left
 from .knowledge_map import _mistake_counts
+
+
+def _expunge(db: Session, rows):
+    for row in rows:
+        db.expunge(row)
+    return rows
+
+
+def _query(fn):
+    db = SessionLocal()
+    try:
+        return fn(db)
+    finally:
+        db.close()
+
+
+def load_cockpit_rows(user_id: int, goal_id: int, today: date) -> Dict:
+    """同一目标的读请求并行打到华为云 RDS，墙钟时间只算最慢的一次往返。"""
+    since = today - timedelta(days=6)
+
+    def points(db):
+        return _expunge(db, db.scalars(select(KnowledgePoint).where(KnowledgePoint.goal_id == goal_id)).all())
+
+    def mastery(db):
+        return _expunge(db, db.scalars(select(Mastery).where(Mastery.user_id == user_id)).all())
+
+    def tasks(db):
+        return _expunge(
+            db,
+            db.scalars(select(Task).where(Task.user_id == user_id, Task.goal_id == goal_id)).all(),
+        )
+
+    def gaps(db):
+        return _expunge(
+            db,
+            db.scalars(
+                select(KnowledgeGap).where(KnowledgeGap.user_id == user_id, KnowledgeGap.goal_id == goal_id)
+            ).all(),
+        )
+
+    def violations(db):
+        return _expunge(
+            db,
+            db.scalars(
+                select(Violation).where(
+                    Violation.user_id == user_id,
+                    Violation.goal_id == goal_id,
+                    Violation.day >= since,
+                )
+            ).all(),
+        )
+
+    def mistakes(db):
+        return _mistake_counts(db, user_id, goal_id)
+
+    def experiments(db):
+        return _expunge(
+            db,
+            db.scalars(
+                select(LearningExperiment).where(
+                    LearningExperiment.user_id == user_id,
+                    LearningExperiment.goal_id == goal_id,
+                )
+            ).all(),
+        )
+
+    def samples(db):
+        return practice_samples(db, user_id, goal_id)
+
+    jobs = {
+        "points": points,
+        "mastery_rows": mastery,
+        "tasks": tasks,
+        "gaps": gaps,
+        "violations": violations,
+        "mistakes": mistakes,
+        "experiments": experiments,
+        "samples": samples,
+    }
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = {key: pool.submit(_query, fn) for key, fn in jobs.items()}
+        return {key: fut.result() for key, fut in futures.items()}
+
+
+def _review_due(row: Mastery, today: date) -> bool:
+    due = row.next_review_at
+    if due is None:
+        return False
+    if isinstance(due, datetime):
+        due = due.date()
+    return due <= today
 
 
 def _mastery_points(db: Session, user_id: int, goal_id: int) -> Tuple[List[KnowledgePoint], Dict[int, float]]:
@@ -33,10 +128,57 @@ def _mastery_points(db: Session, user_id: int, goal_id: int) -> Tuple[List[Knowl
 
 
 def compute_readiness(
-    db: Session, user: User, goal: Goal, today: Optional[date] = None
+    db: Session, user: User, goal: Goal, today: Optional[date] = None, rows: Optional[Dict] = None
 ) -> Dict:
     today = today or date.today()
-    points, mastery = _mastery_points(db, user.id, goal.id)
+    if rows is None:
+        points, mastery = _mastery_points(db, user.id, goal.id)
+        pending = db.scalars(
+            select(Task).where(
+                Task.user_id == user.id,
+                Task.goal_id == goal.id,
+                Task.status == "pending",
+                Task.day >= today,
+            )
+        ).all()
+        overdue = db.scalars(
+            select(Task).where(
+                Task.user_id == user.id,
+                Task.goal_id == goal.id,
+                Task.status == "pending",
+                Task.day < today,
+            )
+        ).all()
+        gaps = db.scalars(
+            select(KnowledgeGap).where(
+                KnowledgeGap.user_id == user.id,
+                KnowledgeGap.goal_id == goal.id,
+                KnowledgeGap.status == "verified",
+            )
+        ).all()
+        violations = db.scalars(
+            select(Violation).where(
+                Violation.user_id == user.id,
+                Violation.goal_id == goal.id,
+                Violation.day >= today - timedelta(days=6),
+            )
+        ).all()
+    else:
+        point_ids = {point.id for point in rows["points"]}
+        points = rows["points"]
+        mastery = {
+            row.kp_id: row.value
+            for row in rows["mastery_rows"]
+            if row.kp_id in point_ids
+        }
+        pending = [
+            task for task in rows["tasks"] if task.status == "pending" and task.day >= today
+        ]
+        overdue = [
+            task for task in rows["tasks"] if task.status == "pending" and task.day < today
+        ]
+        gaps = [gap for gap in rows["gaps"] if gap.status == "verified"]
+        violations = rows["violations"]
     total_weight = sum(max(point.weight, 0.1) for point in points)
     coverage = (
         sum(max(point.weight, 0.1) * mastery.get(point.id, 0.0) for point in points)
@@ -45,14 +187,6 @@ def compute_readiness(
         else 0.0
     )
 
-    pending = db.scalars(
-        select(Task).where(
-            Task.user_id == user.id,
-            Task.goal_id == goal.id,
-            Task.status == "pending",
-            Task.day >= today,
-        )
-    ).all()
     load_minutes = sum(task.duration_min for task in pending)
     today_pending = [task for task in pending if task.day == today]
     today_minutes = sum(task.duration_min for task in today_pending)
@@ -60,29 +194,6 @@ def compute_readiness(
     remaining = max((goal.exam_date - today).days, 1)
     available = max(1, remaining * goal.daily_minutes)
     load_ratio = load_minutes / available
-
-    overdue = db.scalars(
-        select(Task).where(
-            Task.user_id == user.id,
-            Task.goal_id == goal.id,
-            Task.status == "pending",
-            Task.day < today,
-        )
-    ).all()
-    gaps = db.scalars(
-        select(KnowledgeGap).where(
-            KnowledgeGap.user_id == user.id,
-            KnowledgeGap.goal_id == goal.id,
-            KnowledgeGap.status == "verified",
-        )
-    ).all()
-    violations = db.scalars(
-        select(Violation).where(
-            Violation.user_id == user.id,
-            Violation.goal_id == goal.id,
-            Violation.day >= today - timedelta(days=6),
-        )
-    ).all()
 
     required_minutes = max(1, load_minutes)
     time_fit = min(1.0, available / required_minutes)
@@ -133,12 +244,46 @@ def build_risks(
     goal: Goal,
     today: Optional[date] = None,
     readiness: Optional[Dict] = None,
+    rows: Optional[Dict] = None,
 ) -> List[Dict]:
     today = today or date.today()
     if readiness is None:
-        readiness = compute_readiness(db, user, goal, today)
-    points, mastery = _mastery_points(db, user.id, goal.id)
-    mistakes = _mistake_counts(db, user.id, goal.id)
+        readiness = compute_readiness(db, user, goal, today, rows=rows)
+    if rows is None:
+        points, mastery = _mastery_points(db, user.id, goal.id)
+        mistakes = _mistake_counts(db, user.id, goal.id)
+        verified_gaps = db.scalars(
+            select(KnowledgeGap).where(
+                KnowledgeGap.user_id == user.id,
+                KnowledgeGap.goal_id == goal.id,
+                KnowledgeGap.status == "verified",
+            )
+        ).all()
+        overdue = db.scalars(
+            select(Task).where(
+                Task.user_id == user.id,
+                Task.goal_id == goal.id,
+                Task.status == "pending",
+                Task.day < today,
+            )
+        ).all()
+        due_reviews = db.scalars(
+            select(Mastery).where(
+                Mastery.user_id == user.id,
+                Mastery.kp_id.in_([point.id for point in points] or [0]),
+                Mastery.next_review_at <= today,
+            )
+        ).all()
+    else:
+        point_ids = {point.id for point in rows["points"]}
+        points = rows["points"]
+        mastery = {row.kp_id: row.value for row in rows["mastery_rows"] if row.kp_id in point_ids}
+        mistakes = rows["mistakes"]
+        verified_gaps = [gap for gap in rows["gaps"] if gap.status == "verified"]
+        overdue = [task for task in rows["tasks"] if task.status == "pending" and task.day < today]
+        due_reviews = [
+            row for row in rows["mastery_rows"] if row.kp_id in point_ids and _review_due(row, today)
+        ]
     risks: List[Dict] = []
 
     weak_weighted = [
@@ -146,13 +291,6 @@ def build_risks(
         for point in points
         if point.weight >= 1.5 and mastery.get(point.id, 0.0) < 0.4
     ]
-    verified_gaps = db.scalars(
-        select(KnowledgeGap).where(
-            KnowledgeGap.user_id == user.id,
-            KnowledgeGap.goal_id == goal.id,
-            KnowledgeGap.status == "verified",
-        )
-    ).all()
     if weak_weighted or verified_gaps:
         high = len(verified_gaps) >= 2 or len(weak_weighted) >= 2
         risks.append(
@@ -185,14 +323,6 @@ def build_risks(
             }
         )
 
-    overdue = db.scalars(
-        select(Task).where(
-            Task.user_id == user.id,
-            Task.goal_id == goal.id,
-            Task.status == "pending",
-            Task.day < today,
-        )
-    ).all()
     if len(overdue) >= 2:
         risks.append(
             {
@@ -207,13 +337,6 @@ def build_risks(
             }
         )
 
-    due_reviews = db.scalars(
-        select(Mastery).where(
-            Mastery.user_id == user.id,
-            Mastery.kp_id.in_([point.id for point in points] or [0]),
-            Mastery.next_review_at <= today,
-        )
-    ).all()
     if len(due_reviews) >= 5:
         risks.append(
             {

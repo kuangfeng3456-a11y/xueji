@@ -56,7 +56,7 @@ def _database_detail() -> str:
 def _cache_detail() -> str:
     if cache.backend == "redis":
         return f"华为云 DCS Redis · {settings.REDIS_HOST or '已配置'}:{settings.REDIS_PORT} · {settings.CLOUD_REGION}"
-    return "内存缓存（未接入 DCS Redis；DCS 公网暂不可达）"
+    return "内存缓存（未接入 DCS Redis）"
 
 
 def _database_status() -> str:

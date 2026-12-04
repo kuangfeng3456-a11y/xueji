@@ -233,11 +233,8 @@ const probeStats = computed(() => {
 
   <div v-else class="stack">
     <div class="hero">
-      <h1>AI 探针与挑战</h1>
-      <p>
-        不是等你去问 AI，而是 AI 主动来找你的盲区。主动探针寻找隐藏漏洞，迁移压力测试判断是否真正理解，
-        反脆弱挑战用陌生条件训练应对能力。三类题目都会写入学习证据链。
-      </p>
+      <h1>探针与挑战</h1>
+      <p>探针找盲区，迁移测理解，挑战练应变。</p>
       <div class="hero-meta">
         <div class="hero-meta-item">
           <strong>{{ pending.length }}</strong>
@@ -369,7 +366,7 @@ const probeStats = computed(() => {
         <b>{{ tutorReply.level_label }} · {{ tutorReply.mode_label }}</b>
         <div style="margin-top: 6px">{{ tutorReply.reply }}</div>
         <div v-if="tutorReply.next_question" class="small muted" style="margin-top: 6px">下一步：{{ tutorReply.next_question }}</div>
-        <div class="small muted" style="margin-top: 4px">引擎：{{ tutorReply.engine === 'llm' ? '智能讲解' : '备用讲解' }}</div>
+        <div class="small muted" style="margin-top: 4px">引擎：{{ tutorReply.engine === 'llm' ? '智能讲解' : '教练讲解' }}</div>
       </div>
       <div class="row" style="gap: 8px; margin-top: 10px">
         <input v-model="recallText" class="input" placeholder="用你自己的话复述这个知识点..." style="flex: 1" />
@@ -387,7 +384,7 @@ const probeStats = computed(() => {
       </div>
       <div v-if="resourceResult" class="stack" style="margin-top: 10px">
         <div class="small muted">
-          {{ resourceResult.resource_label }} · {{ resourceResult.engine === 'llm' ? '智能讲解' : '备用讲解' }}
+          {{ resourceResult.resource_label }} · {{ resourceResult.engine === 'llm' ? '智能讲解' : '教练讲解' }}
           · {{ resourceResult.review_status }}
         </div>
         <div v-for="(item, index) in resourceResult.items" :key="index" class="gap-row">

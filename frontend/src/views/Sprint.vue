@@ -1,10 +1,14 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { api } from '../api'
+import { api, peek } from '../api'
+import ColdStart from '../components/ColdStart.vue'
 import { store, notify } from '../store'
 import DetailModal from '../components/DetailModal.vue'
 
-const loading = ref(true)
+const forecastPath = () => (store.currentGoalId ? `/goals/${store.currentGoalId}/forecast` : '')
+const _forecast = forecastPath() ? peek(forecastPath()) : null
+const loading = ref(!_forecast)
+const insufficient = ref(false)
 const detail = ref(null)
 
 function openPlan(plan) {
@@ -24,7 +28,7 @@ function openPlan(plan) {
   }
 }
 const applying = ref(false)
-const data = ref(null)
+const data = ref(_forecast)
 const simulation = ref(null)
 const customMinutes = ref(90)
 const selectedScenario = ref('')
@@ -67,14 +71,19 @@ async function load(dailyMinutes) {
     loading.value = false
     return
   }
-  loading.value = true
+  const cached = !dailyMinutes ? peek(forecastPath()) : null
+  if (cached) {
+    data.value = cached
+    loading.value = false
+  } else if (!data.value) {
+    loading.value = true
+  }
   try {
-    const [forecastData, simulationData] = await Promise.all([
-      api.forecast(store.currentGoalId, dailyMinutes),
-      api.simulate(store.currentGoalId)
-    ])
-    data.value = forecastData
-    simulation.value = simulationData
+    data.value = await api.forecast(store.currentGoalId, dailyMinutes)
+    loading.value = false
+    api.simulate(store.currentGoalId).then((simulationData) => {
+      simulation.value = simulationData
+    }).catch(() => {})
     customMinutes.value = dailyMinutes || store.goals.find((g) => g.id === store.currentGoalId)?.daily_minutes || 90
   } catch (e) {
     notify(e.message, true)
@@ -113,19 +122,17 @@ onMounted(() => {})
 </script>
 
 <template>
+  <ColdStart @update:insufficient="(v) => (insufficient = v)" />
   <div v-if="!store.currentGoalId" class="empty">
-    还没有考试目标。请先到 <router-link class="link-btn" to="/goal">目标与资料</router-link> 创建目标。
+    还没有考试目标。请先到 <router-link class="link-btn" to="/setup">开始设置</router-link>。
   </div>
 
-  <div v-else-if="loading" class="empty">正在模拟冲刺结果...</div>
+  <div v-else-if="loading && !data" class="empty">正在模拟冲刺结果...</div>
 
-  <div v-else-if="data" class="stack">
+  <div v-else-if="data && !insufficient" class="stack">
     <div class="hero">
-      <h1>未来模拟实验室</h1>
-      <p>
-        基于当前掌握度、知识点权重与剩余天数，模拟每天投入不同时长时考试日能达到的平均掌握度。
-        不是拍脑袋定计划，而是先看见结果，再决定今天投入多少。
-      </p>
+      <h1>未来模拟</h1>
+      <p>对比不同每日投入下的考试日掌握度。</p>
       <div class="hero-meta">
         <div class="hero-meta-item">
           <strong>{{ data.days_left }}</strong>
@@ -219,7 +226,7 @@ onMounted(() => {})
       <div class="card-head">
         <div>
           <div class="card-title">多策略方案对比</div>
-          <div class="card-sub">同时比较时间投入与漏洞修复顺序，展示结果区间而非单点承诺</div>
+          <div class="card-sub">对比投入与修复顺序</div>
         </div>
         <span class="tag tag-study">4 个方案</span>
       </div>
@@ -281,10 +288,10 @@ onMounted(() => {})
       <div class="card-head">
         <div>
           <div class="card-title">AI 冲刺策略</div>
-          <div class="card-sub">DeepSeek 基于预测结果生成，不改动预测数值</div>
+          <div class="card-sub">基于预测结果的策略建议</div>
         </div>
         <span class="tag" :class="data.ai_engine === 'llm' ? 'tag-practice' : 'tag-study'">
-          {{ data.ai_engine === 'llm' ? '智能讲解' : '备用讲解' }}
+          {{ data.ai_engine === 'llm' ? '智能讲解' : '教练讲解' }}
         </span>
       </div>
       <div class="task-reason" style="margin-top: 0">{{ data.ai_strategy || data.recommendation }}</div>

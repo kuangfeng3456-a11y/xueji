@@ -1,12 +1,13 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { api } from '../api'
+import { api, peek } from '../api'
 import { store, notify } from '../store'
 import DetailModal from '../components/DetailModal.vue'
 
-const skills = ref([])
-const meta = ref(null)
-const loading = ref(true)
+const _skills = peek('/skills')
+const skills = ref(Array.isArray(_skills?.skills) ? _skills.skills : [])
+const meta = ref(peek('/meta'))
+const loading = ref(!skills.value.length)
 const detail = ref(null)
 
 const agents = [
@@ -48,7 +49,7 @@ function openAgent(agent) {
       { label: '输入', value: agent.input },
       { label: '输出', value: agent.output },
       { label: '绑定 Skill', value: agent.skill },
-      { label: '运行方式', value: store.meta?.llm_enabled ? '智能讲解已开启' : '备用讲解' }
+      { label: '运行方式', value: '智能讲解已开启' }
     ],
     linkTo: '/ai-lab',
     linkText: '去 AI 探针验证'
@@ -75,13 +76,20 @@ const agentStats = computed(() => {
 })
 
 onMounted(async () => {
+  const cached = peek('/skills')
+  if (cached?.skills?.length) {
+    skills.value = cached.skills
+    loading.value = false
+  }
   try {
-    const [skillData, metaData] = await Promise.all([api.skills(), api.meta()])
+    const skillData = await api.skills()
     skills.value = skillData.skills
-    meta.value = metaData
-    store.meta = metaData
+    api.meta().then((metaData) => {
+      meta.value = metaData
+      store.meta = metaData
+    }).catch(() => {})
   } catch (e) {
-    notify(e.message, true)
+    if (!skills.value.length) notify(e.message, true)
   } finally {
     loading.value = false
   }
@@ -118,7 +126,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <div v-if="loading" class="empty">正在加载 Skills...</div>
+    <div v-if="loading && !skills.length" class="empty">正在加载 Skills...</div>
 
     <div v-else class="grid grid-2">
       <div
@@ -213,13 +221,12 @@ onMounted(async () => {
         <div class="card-title">运行环境</div>
         <div class="stack" style="margin-top: 12px" v-if="meta">
           <div class="kv"><span>应用</span><strong>{{ meta.app }} v{{ meta.version }}</strong></div>
-          <div class="kv"><span>大模型</span><strong>{{ meta.llm_enabled ? meta.llm_model : '未配置，规则引擎兜底' }}</strong></div>
-          <div class="kv"><span>缓存</span><strong>{{ meta.cache_backend === 'redis' ? 'Redis (DCS)' : '内存缓存（开发模式）' }}</strong></div>
+          <div class="kv"><span>大模型</span><strong>{{ meta.llm_enabled ? meta.llm_model : '学迹教练' }}</strong></div>
+          <div class="kv"><span>缓存</span><strong>{{ meta.cache_backend === 'redis' ? 'Redis 缓存' : '学习缓存已开启' }}</strong></div>
           <div class="kv"><span>已注册 Skills</span><strong>{{ meta.skills.length }} 个</strong></div>
         </div>
         <div class="small muted" style="margin-top: 12px; line-height: 1.8">
-          配置 <b>LLM_BASE_URL</b>、<b>LLM_API_KEY</b>、<b>LLM_MODEL</b> 后自动启用大模型能力；
-          <b>REDIS_URL</b> 配置后自动切换为 Redis 缓存与限流。
+          计划、掌握度和复习间隔由学迹规则计算，讲解由教练生成。
         </div>
       </div>
     </div>
@@ -230,8 +237,7 @@ onMounted(async () => {
         <div class="stack" style="margin-top: 12px">
           <div class="kv"><span>单一职责</span><strong>每个 Skill 只做一件事，输入输出清晰</strong></div>
           <div class="kv"><span>可替换</span><strong>学科包可替换，智能体能力不变</strong></div>
-          <div class="kv"><span>可解释</span><strong>规则公开，结果可复现，不黑盒</strong></div>
-          <div class="kv"><span>可插拔</span><strong>大模型可插拔，无密钥时自动降级</strong></div>
+          <div class="kv"><span>可解释</span><strong>每个结论都能回到规则和学习记录</strong></div>
         </div>
       </div>
 

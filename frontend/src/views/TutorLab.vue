@@ -165,11 +165,8 @@ onMounted(load)
 
   <div v-else class="stack">
     <div class="hero">
-      <h1>AI 苏格拉底导师</h1>
-      <p>
-        导师优先用递进问题启发你，而不是直接给答案。提示分四级：方向 / 概念 / 步骤 / 完整讲解；
-        讲完要求你复述，并可生成闪卡、变式题与微课提纲。所有交互都会作为学习事件写入证据链。
-      </p>
+      <h1>苏格拉底导师</h1>
+      <p>分级提示，不直接给答案。</p>
       <div class="hero-meta">
         <div class="hero-meta-item">
           <strong>{{ points.length }}</strong>
@@ -233,14 +230,14 @@ onMounted(load)
           {{ streamResult.data.next_level_hint }}
         </div>
         <div class="row" style="gap: 8px; margin-top: 8px; flex-wrap: wrap">
-          <span class="tag tag-review">AI 生成 · DeepSeek</span>
+          <span class="tag tag-review">AI</span>
           <span class="tag tag-study">{{ streamResult.prompt?.id }} v{{ streamResult.prompt?.version }}</span>
           <span class="tag tag-pending">置信度 {{ Math.round((streamResult.confidence || 0) * 100) }}%</span>
         </div>
       </div>
 
       <div v-else-if="streamFallback" class="task-reason" style="margin-top: 12px">
-        <b>备用讲解</b>
+        <b>教练讲解</b>
         <div style="margin-top: 6px">{{ streamFallback }}</div>
       </div>
 
@@ -251,7 +248,7 @@ onMounted(load)
           下一步：{{ reply.next_question }}
         </div>
         <div class="small muted" style="margin-top: 4px">
-          引擎：{{ reply.engine === 'llm' ? '智能讲解' : '备用讲解' }}
+          引擎：{{ reply.engine === 'llm' ? '智能讲解' : '教练讲解' }}
         </div>
       </div>
     </div>
@@ -285,7 +282,7 @@ onMounted(load)
         </div>
         <div v-if="resource" class="stack" style="margin-top: 10px">
           <div class="small muted">
-            {{ resource.resource_label }} · {{ resource.engine === 'llm' ? '智能讲解' : '备用讲解' }} · {{ resource.review_status }}
+            {{ resource.resource_label }} · {{ resource.engine === 'llm' ? '智能讲解' : '教练讲解' }} · {{ resource.review_status }}
           </div>
           <div v-for="(item, index) in resource.items" :key="index" class="gap-row">
             <div class="small">{{ item.front || item.question || item.title }}</div>

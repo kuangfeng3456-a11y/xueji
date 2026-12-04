@@ -27,6 +27,9 @@ frontend/dist/
 .wbapp_*
 .secrets/
 *.pem
+backend/.xueji-app.addr
+backend/.xueji-app.env
+backend/.xueji-app.pass
 backend/.secrets/
 backend/_ecs_*.py
 backend/_*.py
@@ -41,3 +44,9 @@ output/
 .slidep/
 review_out.json
 backend/logs/
+backend/_*.txt
+tmp-*
+_ict_form.py
+~$*
+*.mp4
+harmony/

@@ -9,6 +9,7 @@ from ..database import get_db
 from ..deps import get_current_user
 from ..models import Goal, User
 from ..services import module_ai
+from ..services.throttle import limit_user
 
 router = APIRouter(prefix="/module-ai", tags=["模块大模型"])
 
@@ -42,6 +43,7 @@ async def generate(
 ) -> dict:
     if module not in module_ai.MODULES:
         raise HTTPException(status_code=404, detail="该模块暂未配置模型能力")
+    limit_user(user.id, "module-ai", limit=20, window=60)
     goal = _resolve_goal(db, user, payload.goal_id)
     try:
         return await module_ai.generate(module, db, user, goal)

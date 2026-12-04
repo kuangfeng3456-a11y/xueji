@@ -151,7 +151,32 @@ def review_card(
     )
     db.commit()
 
-    deck = build_deck(db, user_id, goal_id)
+    # 传统「翻面后记得/忘记」按提示评分记入错项，但不改原间隔，也不计入当日独立完成。
+    try:
+        from .practice import record_attempt
+        from ..models import Goal, User
+
+        user = db.get(User, user_id)
+        goal = db.get(Goal, goal_id)
+        if user is not None and goal is not None:
+            record_attempt(
+                db,
+                user,
+                goal,
+                "kp",
+                str(point.id),
+                correct=bool(remembered),
+                mode="prompt",
+                kp_id=point.id,
+                apply_mastery=False,
+                apply_schedule=False,
+                today=today,
+                commit=True,
+            )
+    except Exception:
+        db.rollback()
+
+    remaining_due = _count_due(db, user_id, goal_id, today)
     return {
         "kp_id": point.id,
         "mastery": record.value,
@@ -160,8 +185,40 @@ def review_card(
         "lapses": card.lapses,
         "retention_now": retention_now,
         "stage": record.review_stage,
-        "remaining_due": deck["due_count"],
+        "remaining_due": remaining_due,
         "target_retention": target,
         "phase": phase["phase"],
         "phase_label": phase["label"],
     }
+
+
+def _count_due(db: Session, user_id: int, goal_id: int, today: date) -> int:
+    """与 build_deck 相同的到期判定，只返回数量，不组装卡片正文。"""
+    points = _goal_points(db, goal_id)
+    if not points:
+        return 0
+    ids = [point.id for point in points]
+    mastery_map = {
+        row.kp_id: row
+        for row in db.scalars(
+            select(Mastery).where(Mastery.user_id == user_id, Mastery.kp_id.in_(ids))
+        ).all()
+    }
+    review_map = {
+        row.kp_id: row
+        for row in db.scalars(
+            select(ReviewCard).where(ReviewCard.user_id == user_id, ReviewCard.kp_id.in_(ids))
+        ).all()
+    }
+    due = 0
+    for point in points:
+        record = mastery_map.get(point.id)
+        review = review_map.get(point.id)
+        next_review = (
+            review.next_review
+            if review and review.next_review
+            else (record.next_review_at if record else None)
+        )
+        if next_review is None or next_review <= today:
+            due += 1
+    return due

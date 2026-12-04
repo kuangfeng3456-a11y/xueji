@@ -10,6 +10,7 @@ from ..schemas import (
     ExperimentOut,
     ExperimentReportOut,
 )
+from ..services.data_status import attach_status
 from ..services.experiments import (
     build_report,
     experiment_dict,
@@ -30,7 +31,7 @@ def experiments(
     user: User = Depends(get_current_user),
 ) -> dict:
     goal = get_user_goal(goal_id, user, db)
-    return list_experiments(db, user.id, goal.id)
+    return attach_status(db, user.id, goal.id, list_experiments(db, user.id, goal.id))
 
 
 @router.post("/goals/{goal_id}/experiments", response_model=ExperimentOut, status_code=201)

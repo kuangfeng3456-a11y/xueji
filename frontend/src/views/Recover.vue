@@ -33,7 +33,7 @@ const methodLabel = computed(() =>
       ? '密保问题'
       : methods.value.includes('code')
         ? '恢复码'
-        : '未配置'
+        : '请先在账号里设置找回方式'
 )
 
 /** 第 4 步是结果页，进度徽章仍然显示「3 / 3」，避免出现 4 / 3。 */

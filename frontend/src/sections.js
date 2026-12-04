@@ -18,6 +18,7 @@ const Quiz = lazy(() => import('./views/Quiz.vue'))
 const Flashcards = lazy(() => import('./views/Flashcards.vue'))
 const FocusMode = lazy(() => import('./views/FocusMode.vue'))
 const VoiceCoach = lazy(() => import('./views/VoiceCoach.vue'))
+const CoachChat = lazy(() => import('./views/CoachChat.vue'))
 const Plan = lazy(() => import('./views/Plan.vue'))
 const ExamPrep = lazy(() => import('./views/ExamPrep.vue'))
 const GoalSetup = lazy(() => import('./views/GoalSetup.vue'))
@@ -58,6 +59,7 @@ const LAZY_LOADERS = {
   flashcards: () => import('./views/Flashcards.vue'),
   focus: () => import('./views/FocusMode.vue'),
   voice: () => import('./views/VoiceCoach.vue'),
+  chat: () => import('./views/CoachChat.vue'),
   exam: () => import('./views/ExamPrep.vue'),
   plan: () => import('./views/Plan.vue'),
   goal: () => import('./views/GoalSetup.vue'),
@@ -107,7 +109,7 @@ export function prefetchTab(tabKey) {
 
 /** 首屏空闲后预取今日其它标签，切卡几乎不等。 */
 export function prefetchTodayTabs() {
-  ;['quiz', 'flashcards', 'focus', 'voice'].forEach((key) => prefetchTab(key))
+  ;['focus', 'quiz', 'flashcards', 'voice'].forEach((key) => prefetchTab(key))
 }
 
 /** 侧栏悬停时预取该板块入口页，切过去不再等分包下载。 */
@@ -125,27 +127,30 @@ export const SECTIONS = [
     key: 'today',
     path: '/today',
     index: '01',
-    title: '今日',
-    sub: '现在做什么',
+    title: '今天',
+    sub: '第 1 步',
+    purpose: '先看今天要做什么',
     tabs: [
-      { key: 'home', label: '总览', component: Dashboard, hint: '今日任务与下一步' },
-      { key: 'quiz', label: '随堂测', component: Quiz, hint: '按知识点出题判分' },
-      { key: 'flashcards', label: '闪卡', component: Flashcards, hint: '间隔重复复习' },
-      { key: 'focus', label: '专注', component: FocusMode, hint: '专注计时' },
-      { key: 'voice', label: '语音', component: VoiceCoach, hint: '口语与提问' }
+      { key: 'home', label: '要做的事', component: Dashboard, hint: '看倒计时和今天的任务，按上课→计时→做题→订正往下走。' },
+      { key: 'focus', label: '计时学', component: FocusMode, hint: '选一条任务开始计时，学完会自动打卡。' },
+      { key: 'quiz', label: '做几题', component: Quiz, hint: '学完马上测。做错的题会进错题本。' },
+      { key: 'flashcards', label: '记一记', component: Flashcards, hint: '把今天该复习的卡片过一遍。', fold: 'more' },
+      { key: 'chat', label: '聊天', component: CoachChat, hint: '先加好友，对方同意后才能聊天。学迹教练也在列表里。', fold: 'more' },
+      { key: 'voice', label: '说一说', component: VoiceCoach, hint: '用嘴把刚学的内容说出来。', fold: 'more' }
     ]
   },
   {
     key: 'plan',
     path: '/plan',
     index: '02',
-    title: '计划',
-    sub: '怎么排',
+    title: '上课',
+    sub: '第 2 步',
+    purpose: '按安排去学今天这一节',
     tabs: [
-      { key: 'exam', label: '备考方案', component: ExamPrep, hint: '阶段课表与模考' },
-      { key: 'plan', label: '排期', component: Plan, hint: '按天查看与重排' },
-      { key: 'goal', label: '目标与资料', component: GoalSetup, hint: '考试目标与知识点' },
-      { key: 'market', label: '学科包', component: SkillMarket, hint: '导入学科题库' },
+      { key: 'exam', label: '今天的课', component: ExamPrep, hint: '这一阶段该学哪一节，学完就去计时。' },
+      { key: 'plan', label: '哪天学', component: Plan, hint: '看这一周每天排了什么，不合适就改。', fold: 'more' },
+      { key: 'goal', label: '考试目标', component: GoalSetup, hint: '考试名称、日期和学习资料放在这里。', fold: 'more' },
+      { key: 'market', label: '换学科', component: SkillMarket, hint: '还没内容时，先导入一门学科。', fold: 'more' },
       { key: 'freshness', label: '时效雷达', component: Freshness, hint: '资料时效检查', audience: 'internal' }
     ]
   },
@@ -153,13 +158,14 @@ export const SECTIONS = [
     key: 'practice',
     path: '/practice',
     index: '03',
-    title: '练习与复盘',
-    sub: '错在哪',
+    title: '订正',
+    sub: '第 3 步',
+    purpose: '做错了，先看错在哪',
     tabs: [
-      { key: 'mistakes', label: '错题本', component: Mistakes, hint: '错因与补救' },
-      { key: 'report', label: '周报', component: Report, hint: '本周复盘' },
+      { key: 'mistakes', label: '错题', component: Mistakes, hint: '每道错题都写了原因，先改再往下学。' },
+      { key: 'report', label: '本周总结', component: Report, hint: '这一周学了多少、错在哪。', fold: 'more' },
+      { key: 'tutor', label: '不会就问', component: TutorLab, hint: '卡住时用提问把思路问清楚。', fold: 'more' },
       { key: 'probing', label: '探针与挑战', component: AiLab, hint: '盲区与迁移', audience: 'internal' },
-      { key: 'tutor', label: '苏格拉底导师', component: TutorLab, hint: '分级提示' },
       { key: 'reverse', label: '讲与判', component: ReverseTeach, hint: '讲解与判卷', audience: 'internal' }
     ]
   },
@@ -167,14 +173,15 @@ export const SECTIONS = [
     key: 'diagnosis',
     path: '/diagnosis',
     index: '04',
-    title: '诊断与决策',
-    sub: '准备得怎样',
+    title: '进度',
+    sub: '第 4 步',
+    purpose: '看离考试还差多少',
     tabs: [
-      { key: 'cockpit', label: '驾驶舱', component: Cockpit, hint: '准备度与风险' },
-      { key: 'insights', label: '学情洞察', component: Insights, hint: '热力与疲劳', fold: 'more' },
+      { key: 'cockpit', label: '还差多少', component: Cockpit, hint: '准备度、弱项和该补的地方。' },
+      { key: 'map', label: '漏洞地图', component: KnowledgeMap, hint: '先修与验证', fold: 'more' },
+      { key: 'insights', label: '学情洞察', component: Insights, hint: '热力与疲劳', audience: 'internal' },
       { key: 'twin', label: '数字孪生', component: TwinLab, hint: '情景推演', audience: 'internal' },
       { key: 'sprint', label: '未来模拟', component: Sprint, hint: '策略对比', audience: 'internal' },
-      { key: 'map', label: '漏洞地图', component: KnowledgeMap, hint: '先修与验证', fold: 'more' },
       { key: 'graph', label: '知识图谱', component: GraphExplorer, hint: '知识点关系', audience: 'internal' },
       { key: 'docs', label: '可信资料库', component: DocumentLibrary, hint: '资料检索', audience: 'internal' },
       { key: 'risk', label: '风险救援', component: RiskCenter, hint: '风险与调整', audience: 'internal' },
@@ -187,8 +194,9 @@ export const SECTIONS = [
     key: 'collab',
     path: '/collab',
     index: '05',
-    title: '协作与关怀',
-    sub: '身边的人',
+    title: '休息',
+    sub: '学累了',
+    purpose: '累了就停一下，再回来学',
     tabs: [
       { key: 'class', label: '班级看板', component: ClassBoard, hint: '班级学情', audience: 'campus' },
       { key: 'teacher', label: '教师工作台', component: TeacherDesk, hint: '布置与分层', audience: 'campus' },
@@ -196,9 +204,9 @@ export const SECTIONS = [
       { key: 'academic', label: '教务对接', component: AcademicBridge, hint: '名册同步', audience: 'campus' },
       { key: 'packages', label: '学科包审核', component: SkillReview, hint: '包审核', audience: 'campus' },
       { key: 'parent', label: '家长报告', component: ParentReport, hint: '阶段摘要', audience: 'campus' },
-      { key: 'buddies', label: '学习搭子', component: Buddies, hint: '好友打卡', audience: 'internal' },
-      { key: 'mind', label: '心理自评', component: MindCare, hint: '状态自评' },
-      { key: 'rest', label: '恢复站', component: FunZone, hint: '短时恢复' }
+      { key: 'rest', label: '停一下', component: FunZone, hint: '学累了，先做几分钟恢复。' },
+      { key: 'mind', label: '状态怎么样', component: MindCare, hint: '觉得撑不住时，先做个自评。', fold: 'more' },
+      { key: 'buddies', label: '学习搭子', component: Buddies, hint: '好友打卡', audience: 'internal' }
     ]
   },
   {
@@ -207,8 +215,9 @@ export const SECTIONS = [
     index: '06',
     title: '设置',
     sub: '账号',
+    purpose: '改姓名、密码和登录设备',
     tabs: [
-      { key: 'account', label: '账号与安全', component: AccountSettings, hint: '资料与安全' },
+      { key: 'account', label: '账号与安全', component: AccountSettings, hint: '改昵称、密码，以及看登录设备。' },
       { key: 'admin', label: '管理后台', component: AdminConsole, hint: '权限与统计', audience: 'internal' },
       { key: 'skills', label: '能力扩展', component: Skills, hint: '技能包', audience: 'internal' },
       { key: 'integrations', label: '系统接入', component: Integrations, hint: '服务状态', audience: 'internal' }

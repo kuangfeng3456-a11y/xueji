@@ -68,9 +68,11 @@ def _mistake_out(mistake: Mistake, kp_map: dict) -> MistakeOut:
 async def upload_mistake_photo(
     goal_id: int,
     file: UploadFile = File(...),
+    ocr: bool = Query(default=True),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> PhotoUploadOut:
+    """上传错题照片；默认串联 OCR，返回预填文本供一键录入。"""
     get_user_goal(goal_id, user, db)
     data = await file.read()
     if len(data) > settings.MAX_UPLOAD_BYTES:
@@ -82,7 +84,43 @@ async def upload_mistake_photo(
     folder.mkdir(parents=True, exist_ok=True)
     filename = f"{uuid.uuid4().hex}{suffix}"
     (folder / filename).write_bytes(data)
-    return PhotoUploadOut(url=f"/uploads/{user.id}/{filename}", filename=filename)
+    url = f"/uploads/{user.id}/{filename}"
+
+    ocr_text = ""
+    ocr_status = "skipped"
+    prefill = None
+    if ocr:
+        try:
+            from ..services import question_ocr
+
+            result = question_ocr.extract_question_image(data, kind="general")
+            ocr_status = str(result.get("status") or "error")
+            chunks = []
+            for region in result.get("regions") or []:
+                text = str(region.get("text") or "").strip()
+                if text:
+                    chunks.append(text)
+            if not chunks and result.get("text"):
+                chunks.append(str(result.get("text")).strip())
+            ocr_text = "\n".join(chunks).strip()
+            if ocr_text:
+                prefill = {
+                    "question": ocr_text[:2000],
+                    "user_answer": "",
+                    "correct_answer": "",
+                    "image_url": url,
+                    "source": "photo",
+                }
+        except Exception as exc:
+            ocr_status = f"error:{type(exc).__name__}"
+
+    return PhotoUploadOut(
+        url=url,
+        filename=filename,
+        ocr_text=ocr_text,
+        ocr_status=ocr_status,
+        prefill=prefill,
+    )
 
 
 @router.post("/{goal_id}/mistakes", status_code=201)

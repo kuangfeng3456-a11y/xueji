@@ -110,9 +110,12 @@ def test_socratic_stream_falls_back_without_llm(api, auth, goal, db):
 
 
 def test_socratic_stream_rejects_foreign_knowledge_point(api, auth, goal, db):
+    from tests.fk_support import relaxed_foreign_keys
+
     point = KnowledgePoint(goal_id=goal["id"] + 100, name="别的目标", weight=1.0)
-    db.add(point)
-    db.commit()
+    with relaxed_foreign_keys(db):
+        db.add(point)
+        db.commit()
 
     response = api(
         "POST",

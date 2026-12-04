@@ -14,7 +14,7 @@ import os
 import sys
 from pathlib import Path
 
-from sqlalchemy import create_engine, func, insert, select
+from sqlalchemy import create_engine, func, insert, select, text
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -49,8 +49,8 @@ def main() -> None:
 
     source = source_url()
     target = target_url()
-    print(f"源数据库: {source}")
-    print(f"目标数据库: {target}")
+    print("源数据库: 本地 SQLite" if source.startswith("sqlite") else "源数据库: 已配置")
+    print("目标数据库: 华为云 RDS" if "mysql" in target else "目标数据库: 非 MySQL")
 
     source_engine = create_engine(source)
     tables = list(Base.metadata.sorted_tables)
@@ -72,24 +72,30 @@ def main() -> None:
         print("未执行。使用 --apply 真正写入目标库。")
         return
 
-    target_engine = create_engine(target, pool_pre_ping=True)
+    target_engine = create_engine(
+        target,
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": 20, "read_timeout": 120, "write_timeout": 120},
+    )
+    if args.truncate:
+        with target_engine.begin() as connection:
+            connection.execute(text("SET FOREIGN_KEY_CHECKS=0"))
+            Base.metadata.drop_all(bind=connection)
+            connection.execute(text("SET FOREIGN_KEY_CHECKS=1"))
+        print("已按当前模型重建目标表。")
     Base.metadata.create_all(target_engine)
     print("目标表已创建/确认。")
 
-    with source_engine.connect() as src, target_engine.begin() as dst:
-        if args.truncate:
-            for table in reversed(tables):
-                dst.execute(table.delete())
-            print("已清空目标表。")
-
+    with source_engine.connect() as src:
         for table in tables:
             rows = src.execute(select(table)).mappings().all()
             if not rows:
                 print(f"  {table.name:24s} 0")
                 continue
-            for start in range(0, len(rows), BATCH_SIZE):
-                batch = [dict(row) for row in rows[start : start + BATCH_SIZE]]
-                dst.execute(insert(table), batch)
+            with target_engine.begin() as dst:
+                for start in range(0, len(rows), BATCH_SIZE):
+                    batch = [dict(row) for row in rows[start : start + BATCH_SIZE]]
+                    dst.execute(insert(table), batch)
             print(f"  {table.name:24s} {len(rows)}")
 
     print("迁移完成，开始校验行数...")

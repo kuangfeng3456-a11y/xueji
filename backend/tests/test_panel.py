@@ -185,7 +185,7 @@ def test_run_review_aggregates_facts_and_records_evidence(
         lambda session, user_obj, goal_obj, today_arg=None: _readiness(66, 0.42, 1.4),
     )
     monkeypatch.setattr(
-        panel_module, "build_risks", lambda session, user_obj, goal_obj, today_arg=None: []
+        panel_module, "build_risks", lambda session, user_obj, goal_obj, today_arg=None, readiness=None: []
     )
 
     result = asyncio.run(run_review(db, user, goal, "今天该不该加题", today=today))
@@ -220,6 +220,7 @@ def test_run_review_aggregates_facts_and_records_evidence(
         "validation": "passed",
         "route": "rule",
         "fallback": True,
+        "snapshot_linked": False,
     }
     assert payload["snapshot_id"].startswith("ev_")
     assert evidence.engine == "rule"
@@ -234,7 +235,7 @@ def test_run_review_uses_llm_when_three_opinions_present(db, db_user_goal, monke
         lambda session, user_obj, goal_obj, today_arg=None: _readiness(),
     )
     monkeypatch.setattr(
-        panel_module, "build_risks", lambda session, user_obj, goal_obj, today_arg=None: []
+        panel_module, "build_risks", lambda session, user_obj, goal_obj, today_arg=None, readiness=None: []
     )
     _enable_llm(
         monkeypatch,
@@ -277,7 +278,7 @@ def test_run_review_falls_back_when_llm_opinions_insufficient(
         lambda session, user_obj, goal_obj, today_arg=None: _readiness(),
     )
     monkeypatch.setattr(
-        panel_module, "build_risks", lambda session, user_obj, goal_obj, today_arg=None: []
+        panel_module, "build_risks", lambda session, user_obj, goal_obj, today_arg=None, readiness=None: []
     )
     _enable_llm(
         monkeypatch,
@@ -306,7 +307,7 @@ def test_run_review_falls_back_when_llm_payload_invalid(db, db_user_goal, monkey
         lambda session, user_obj, goal_obj, today_arg=None: _readiness(),
     )
     monkeypatch.setattr(
-        panel_module, "build_risks", lambda session, user_obj, goal_obj, today_arg=None: []
+        panel_module, "build_risks", lambda session, user_obj, goal_obj, today_arg=None, readiness=None: []
     )
     _enable_llm(monkeypatch, {"opinions": "oops"})
 
@@ -325,7 +326,7 @@ def test_run_review_skips_non_dict_opinions(db, db_user_goal, monkeypatch):
         lambda session, user_obj, goal_obj, today_arg=None: _readiness(),
     )
     monkeypatch.setattr(
-        panel_module, "build_risks", lambda session, user_obj, goal_obj, today_arg=None: []
+        panel_module, "build_risks", lambda session, user_obj, goal_obj, today_arg=None, readiness=None: []
     )
     _enable_llm(
         monkeypatch,
@@ -357,7 +358,7 @@ def test_run_review_truncates_topic_and_role_fields(db, db_user_goal, monkeypatc
         lambda session, user_obj, goal_obj, today_arg=None: _readiness(),
     )
     monkeypatch.setattr(
-        panel_module, "build_risks", lambda session, user_obj, goal_obj, today_arg=None: []
+        panel_module, "build_risks", lambda session, user_obj, goal_obj, today_arg=None, readiness=None: []
     )
     _enable_llm(
         monkeypatch,
@@ -392,7 +393,7 @@ def test_run_review_without_risks_votes_unanimous_and_skips_network(
         lambda session, user_obj, goal_obj, today_arg=None: _readiness(),
     )
     monkeypatch.setattr(
-        panel_module, "build_risks", lambda session, user_obj, goal_obj, today_arg=None: []
+        panel_module, "build_risks", lambda session, user_obj, goal_obj, today_arg=None, readiness=None: []
     )
 
     async def forbidden_post(*args, **kwargs):

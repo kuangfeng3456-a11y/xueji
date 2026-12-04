@@ -1,12 +1,14 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { api } from '../api'
+import { api, peek } from '../api'
 import { store, notify } from '../store'
 import DetailModal from '../components/DetailModal.vue'
 
-const reports = ref([])
-const selected = ref(null)
-const loading = ref(true)
+const reportPath = () => (store.currentGoalId ? `/goals/${store.currentGoalId}/reports` : '')
+const _reports = reportPath() ? peek(reportPath()) : null
+const reports = ref(Array.isArray(_reports) ? _reports : [])
+const selected = ref(reports.value[0] || null)
+const loading = ref(!reports.value.length)
 const digest = ref(null)
 const generating = ref(false)
 const detail = ref(null)
@@ -42,7 +44,14 @@ async function load() {
     loading.value = false
     return
   }
-  loading.value = true
+  const cached = peek(reportPath())
+  if (Array.isArray(cached) && cached.length) {
+    reports.value = cached
+    if (!selected.value) selected.value = cached[0]
+    loading.value = false
+  } else if (!reports.value.length) {
+    loading.value = true
+  }
   try {
     reports.value = await api.reports(store.currentGoalId)
     selected.value = reports.value[0] || null
@@ -207,7 +216,7 @@ watch(() => store.currentGoalId, load, { immediate: true })
           </div>
         </div>
 
-        <div v-if="loading" class="empty">正在加载周报...</div>
+        <div v-if="loading && !reports.length" class="empty">正在加载周报...</div>
         <div v-else-if="!current" class="empty">
           还没有周报。点击右上角「生成本周周报」，学迹会汇总这一周的任务、掌握度和错题。
         </div>

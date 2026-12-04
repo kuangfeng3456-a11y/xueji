@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from ..cache import cache
 from ..llm import llm
 from ..prompts.library import build_messages, check_envelope, parse_json_strict
+from .validator import scan_text
 from ..models import (
     Buddy,
     ClassMember,
@@ -331,15 +332,18 @@ async def generate(module_key: str, db: Session, user: User, goal: Optional[Goal
                 for item in (payload.get("next_actions") or [])
                 if str(item).strip()
             ]
-            if insights:
+            if insights and not scan_text("\n".join(insights + actions)):
                 result.update(
                     {
                         "headline": insights[0][:60],
                         "insights": insights,
                         "actions": actions[:3] or result["actions"],
                         "engine": "llm",
+                        "validation": "passed",
                     }
                 )
+            elif insights:
+                result["validation"] = "fallback"
             else:
                 result["ai_note"] = "数据不足，保留规则分析（P12 未生成洞察）"
 

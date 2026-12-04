@@ -9,7 +9,10 @@ from datetime import date, timedelta
 
 from sqlalchemy import select
 
+from tests.fk_support import relaxed_foreign_keys
+
 from app.models import (
+    DocumentChunk,
     Evidence,
     FreshnessReport,
     Material,
@@ -444,8 +447,10 @@ def test_freshness_read_uses_placeholder_for_removed_material(
     report = db.scalars(select(FreshnessReport)).one()
     material_id = report.material_id
 
-    db.query(Material).delete()
-    db.commit()
+    with relaxed_foreign_keys(db):
+        db.query(DocumentChunk).delete()
+        db.query(Material).delete()
+        db.commit()
 
     response = api("GET", "/api/goals/%d/freshness" % goal_id, token=token)
 

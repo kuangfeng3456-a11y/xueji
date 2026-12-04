@@ -41,7 +41,7 @@ async function run() {
         meta.value = data.prompt
       },
       onFallback: (data) => {
-        fallback.value = data.reason || '模型不可用'
+        fallback.value = data.reason || ''
       },
       onError: (data) => {
         error.value = data.message || '流式生成失败，请稍后重试'
@@ -80,7 +80,7 @@ async function run() {
         {{ result.data.headline }}
       </div>
       <div class="row" style="gap: 8px; flex-wrap: wrap">
-        <span class="tag tag-review">AI 生成 · DeepSeek</span>
+        <span class="tag tag-review">AI</span>
         <span class="tag tag-study">{{ meta?.id }} v{{ meta?.version }}</span>
         <span class="tag tag-pending">置信度 {{ Math.round((result.confidence || 0) * 100) }}%</span>
         <span v-for="warn in result.warnings || []" :key="warn" class="tag tag-time">{{ warn }}</span>
@@ -89,7 +89,7 @@ async function run() {
 
     <div v-else-if="fallback" class="stack" style="margin-top: 12px; gap: 6px">
       <div class="coach-line">{{ fallback }}</div>
-      <div class="small muted">智能教练暂不可用，已为你提供备用讲解。</div>
+      <div class="small muted">教练已根据你的学习记录说明。</div>
     </div>
 
     <div v-if="running && preview" class="small muted" style="margin-top: 8px; max-height: 60px; overflow: hidden">

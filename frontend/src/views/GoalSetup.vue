@@ -2,9 +2,11 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api'
-import { store, notify, setGoal, syncGoalSelection, currentGoal } from '../store'
+import { extractKnowledgeInBrowser, mergeKnowledgePoints } from '../knowledgeParse'
+import { store, notify, setGoal, syncGoalSelection, currentGoal, daysLeft, refreshGoalDays } from '../store'
 import { confirmAction } from '../confirm'
 import DetailModal from '../components/DetailModal.vue'
+import DateField from '../components/DateField.vue'
 
 const router = useRouter()
 const detail = ref(null)
@@ -137,6 +139,7 @@ async function saveGoal() {
       notify('目标已创建。下一步导入资料或选择学科包，才能排出今天的课。')
     }
     await refreshGoals()
+    refreshGoalDays()
     resetForm()
     await loadPoints()
   } catch (e) {
@@ -186,13 +189,47 @@ async function importText() {
   }
   importing.value = true
   try {
+    const content = material.content
+    const filename = material.filename || '粘贴的资料'
+    const [local, remote] = await Promise.all([
+      extractKnowledgeInBrowser(content, { subject: currentGoal()?.exam_name || '' }),
+      api.previewKnowledge(store.currentGoalId, { filename, content }).catch(() => ({
+        points: [],
+        engine: 'llm-off'
+      }))
+    ])
+    const parsed = mergeKnowledgePoints([local.points, remote.points])
+    if (!parsed.length) {
+      notify('没能从资料里抽出知识点', true)
+      return
+    }
+    const usedModel = remote.engine === 'llm' && (remote.points || []).length > 0
     const created = await api.importText(store.currentGoalId, {
-      filename: material.filename || '粘贴的资料',
-      content: material.content
+      filename,
+      content,
+      points: parsed,
+      engine: usedModel ? 'browser+llm' : local.engine,
+      prefer_fast: true
     })
-    notify(`已抽取 ${created.length} 个知识点`)
+    const title = content.trim()
     material.content = ''
     await loadPoints()
+    if (!parsed.some((item) => item.name === title)) {
+      const leftover = points.value.find(
+        (item) => item.name === title && !points.value.some((child) => child.parent_id === item.id)
+      )
+      if (leftover) {
+        await api.deleteKnowledgePoint(store.currentGoalId, leftover.id)
+        points.value = points.value.filter((item) => item.id !== leftover.id)
+      }
+    }
+    notify(
+      created.length
+        ? usedModel
+          ? `已生成 ${created.length} 个知识点（浏览器与模型合并）`
+          : `已生成 ${created.length} 个知识点`
+        : '这些知识点已经在树上'
+    )
     await refreshGoals()
   } catch (e) {
     notify(e.message, true)
@@ -263,8 +300,8 @@ const setupStats = computed(() => {
   <div class="stack">
     <div v-if="!store.goals.length" class="card goal-promise">
       <div class="card-sub">开始使用</div>
-      <h2>先告诉学迹，你在为哪一场考试准备</h2>
-      <p>只需考试名称、日期和每天能学多久。之后导入资料或选学科包，就能生成今天的课和练习。</p>
+      <h2>设定考试目标</h2>
+      <p>定目标 → 导资料 → 生成计划。</p>
     </div>
     <div class="split">
       <div class="stack">
@@ -284,7 +321,7 @@ const setupStats = computed(() => {
           <div class="grid grid-2" style="gap: 12px">
             <div class="field">
               <label>考试日期</label>
-              <input v-model="form.exam_date" class="input" type="date" :min="today" />
+              <DateField v-model="form.exam_date" :min="today" placeholder="请选择日期" />
             </div>
             <div class="field">
               <label>每日可用分钟</label>
@@ -292,8 +329,9 @@ const setupStats = computed(() => {
             </div>
           </div>
 
-          <div class="policy-box">
-            <div class="policy-title">强制学习策略</div>
+          <details class="policy-box">
+            <summary class="policy-title">可选：学习纪律</summary>
+            <p class="small muted" style="margin: 8px 0 10px">首启不必开启。需要更强约束时再勾选。</p>
             <label class="switch-row">
               <input v-model="form.force_mode" type="checkbox" />
               <span>
@@ -312,7 +350,7 @@ const setupStats = computed(() => {
               <label>每日最低专注分钟</label>
               <input v-model.number="form.min_daily_minutes" class="input" type="number" min="10" max="300" step="5" />
             </div>
-          </div>
+          </details>
 
           <button class="btn btn-block" :disabled="saving" @click="saveGoal">
             {{ saving ? '保存中...' : editingId ? '保存修改' : '创建目标' }}
@@ -340,7 +378,7 @@ const setupStats = computed(() => {
                   <span v-if="goal.id === store.currentGoalId" class="tag tag-review">当前</span>
                 </div>
                 <div class="task-meta small muted">
-                  考试 {{ goal.exam_date }} · 剩 {{ goal.days_left }} 天 · 每天 {{ goal.daily_minutes }} 分钟 ·
+                  考试 {{ goal.exam_date }} · 剩 {{ daysLeft(goal.exam_date) }} 天 · 每天 {{ goal.daily_minutes }} 分钟 ·
                   {{ goal.knowledge_count }} 个知识点
                 </div>
               </div>
@@ -379,7 +417,7 @@ const setupStats = computed(() => {
             ></textarea>
           </div>
           <button class="btn btn-teal btn-block" :disabled="importing || !store.currentGoalId" @click="importText">
-            {{ importing ? '抽取知识点中...' : '解析并生成知识点树' }}
+            {{ importing ? '浏览器与模型同时解析...' : '解析并生成知识点树' }}
           </button>
 
           <div style="margin-top: 12px; border-top: 1px dashed var(--line); padding-top: 12px">
@@ -434,24 +472,13 @@ const setupStats = computed(() => {
     </div>
 
     <div class="card">
-      <div class="card-head">
-        <div>
-          <div class="card-title">数据与隐私</div>
-          <div class="card-sub">只收集必要的学习数据，随时可导出或删除</div>
-        </div>
-      </div>
-      <div class="row-between">
-        <div class="small muted">只收集必要的学习数据，随时可导出或删除。</div>
-        <router-link class="btn btn-ghost btn-sm" to="/settings?tab=account">去账号与安全</router-link>
-      </div>
-    </div>
-
-    <div class="card">
       <div class="row-between">
         <div class="small muted">
           完成目标与知识点设置后，前往「学习计划」生成每日任务。
         </div>
-        <button class="btn" @click="router.push('/plan')">去生成计划</button>
+        <button class="btn" @click="router.push(points.length ? '/plan' : '/setup')">
+          {{ points.length ? '去生成计划' : '继续首启设置' }}
+        </button>
       </div>
     </div>
 

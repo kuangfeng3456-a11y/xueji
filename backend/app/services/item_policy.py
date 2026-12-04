@@ -51,6 +51,8 @@ ENGLISH_KP_HINTS = (
     "常用句型",
     "翻译",
     "英语",
+    "中国文化",
+    "传统文化",
 )
 
 # 知识点属于数学 / 理科类（用中文出题）
@@ -120,7 +122,12 @@ def language_for_point(exam_name: str, kp_name: str) -> str:
         return "en"
     if not exam_is_english(exam_name):
         return "zh"
-    # 英语考试里无法判断的知识点：名称是英文才用英文，否则按中文处理
+    # 英语考试里，已有英文题库的考点按英文出题。
+    # 「中国文化」这类中文名否则会被当成中文考点，题库对不上，最后落到「属于哪个模块」。
+    from .question_bank import bank_of
+
+    if bank_of(name).get("language") == "en":
+        return "en"
     return "en" if looks_english(name) else "zh"
 
 

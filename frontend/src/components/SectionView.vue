@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { SECTIONS, sectionByKey, tabAudience, visibleTabs, prefetchTab, prefetchTodayTabs } from '../sections'
 import { store } from '../store'
+import ThreadBar from './ThreadBar.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -78,13 +79,11 @@ function warm(key) {
 </script>
 
 <template>
-  <section class="hub">
-    <header class="hub-head">
-      <div class="hub-eyebrow">
-        <span>{{ section.index }}</span>
-        <i>{{ section.title }}</i>
-      </div>
+  <section class="hub" :class="{ 'chat-fit': activeKey === 'chat' }">
+    <header v-if="activeKey !== 'chat'" class="hub-head">
+      <p class="hub-step">{{ section.sub }} · {{ section.title }}</p>
       <h1 class="hub-title">{{ activeTab?.label }}</h1>
+      <p v-if="activeTab?.hint" class="hub-desc">{{ activeTab.hint }}</p>
     </header>
 
     <nav class="hub-tabs" role="tablist">
@@ -107,7 +106,7 @@ function warm(key) {
         type="button"
         @click="moreOpen = true"
       >
-        更多诊断
+        更多工具
       </button>
       <button
         v-else-if="foldedTabs.length && moreOpen"
@@ -115,9 +114,11 @@ function warm(key) {
         type="button"
         @click="moreOpen = false"
       >
-        收起
+        收起工具
       </button>
     </nav>
+
+    <ThreadBar v-if="activeKey !== 'chat'" />
 
     <div class="hub-body">
       <Suspense>

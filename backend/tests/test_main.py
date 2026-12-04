@@ -88,15 +88,27 @@ def _request(path="/api/health", method="GET", request_id=None):
 # ---------------------------------------------------------------- 建表
 
 
+def _restore_tables(db, *names: str) -> None:
+    from app.database import Base
+    from tests.fk_support import run_ddl
+    import app.models  # noqa: F401
+
+    run_ddl(db, *[f"DROP TABLE IF EXISTS {name}" for name in names])
+    Base.metadata.create_all(bind=db.get_bind())
+
+
 def test_ensure_schema_adds_image_url_to_legacy_table(db):
-    db.execute(text("DROP TABLE mistakes"))
-    db.execute(text(LEGACY_MISTAKES))
-    db.commit()
-    assert "image_url" not in _columns("mistakes")
+    from tests.fk_support import run_ddl
 
-    ensure_schema()
+    try:
+        run_ddl(db, "DROP TABLE mistakes", LEGACY_MISTAKES)
+        assert "image_url" not in _columns("mistakes")
 
-    assert "image_url" in _columns("mistakes")
+        ensure_schema()
+
+        assert "image_url" in _columns("mistakes")
+    finally:
+        _restore_tables(db, "mistakes")
 
 
 def test_ensure_schema_is_idempotent_when_column_exists(db):
@@ -109,28 +121,33 @@ def test_ensure_schema_is_idempotent_when_column_exists(db):
 
 
 def test_ensure_schema_creates_missing_tables(db):
-    db.execute(text("DROP TABLE IF EXISTS mistakes"))
-    db.commit()
+    from tests.fk_support import run_ddl
 
-    ensure_schema()
+    try:
+        run_ddl(db, "DROP TABLE IF EXISTS mistakes")
 
-    assert "mistakes" in inspect(engine).get_table_names()
-    assert "image_url" in _columns("mistakes")
+        ensure_schema()
+
+        assert "mistakes" in inspect(engine).get_table_names()
+        assert "image_url" in _columns("mistakes")
+    finally:
+        _restore_tables(db, "mistakes")
 
 
 def test_ensure_schema_skips_existing_and_adds_missing_columns(db):
-    db.execute(text("DROP TABLE goals"))
-    db.execute(text("DROP TABLE tasks"))
-    db.execute(text(LEGACY_GOALS))
-    db.execute(text(LEGACY_TASKS))
-    db.commit()
+    from tests.fk_support import run_ddl
 
-    ensure_schema()
+    try:
+        run_ddl(db, "DROP TABLE goals", "DROP TABLE tasks", LEGACY_GOALS, LEGACY_TASKS)
 
-    goal_columns = _columns("goals")
-    assert {"force_mode", "min_daily_minutes", "camera_required"} <= goal_columns
-    assert "skip_reason" in _columns("tasks")
-    assert "feedback" in _columns("tasks")
+        ensure_schema()
+
+        goal_columns = _columns("goals")
+        assert {"force_mode", "min_daily_minutes", "camera_required"} <= goal_columns
+        assert "skip_reason" in _columns("tasks")
+        assert "feedback" in _columns("tasks")
+    finally:
+        _restore_tables(db, "goals", "tasks")
 
 
 # ---------------------------------------------------------------- 生命周期

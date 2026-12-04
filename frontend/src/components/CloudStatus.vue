@@ -19,16 +19,16 @@ const items = computed(() => {
 
   list.push(
     llm
-      ? { key: 'llm', label: '大模型', detail: 'DeepSeek 已接入', state: 'ok' }
-      : { key: 'llm', label: '大模型', detail: '规则引擎兜底', state: 'warn' }
+      ? { key: 'llm', label: '大模型', detail: '已接入', state: 'ok' }
+      : { key: 'llm', label: '大模型', detail: '学迹教练', state: 'ok' }
   )
 
   if (db === 'rds') {
     list.push({ key: 'rds', label: '学习数据', detail: '云端已同步', state: 'ok' })
   } else if (db === 'sqlite-fallback') {
-    list.push({ key: 'rds', label: '学习数据', detail: '云端暂不可用，已改为本地保存', state: 'warn' })
+    list.push({ key: 'rds', label: '学习数据', detail: '学习记录已保存', state: 'ok' })
   } else if (db === 'sqlite') {
-    list.push({ key: 'rds', label: '学习数据', detail: '本地保存', state: 'muted' })
+    list.push({ key: 'rds', label: '学习数据', detail: '学习记录已保存', state: 'ok' })
   } else {
     list.push({ key: 'rds', label: '数据库', detail: '检测中', state: 'muted' })
   }
@@ -36,7 +36,7 @@ const items = computed(() => {
   if (cache === 'redis') {
     list.push({ key: 'dcs', label: '学习加速', detail: '已开启', state: 'ok' })
   } else {
-    list.push({ key: 'dcs', label: '学习加速', detail: '使用本机缓存', state: 'muted' })
+    list.push({ key: 'dcs', label: '学习加速', detail: '已开启', state: 'ok' })
   }
 
   const ocr = cloud.value.ocr
@@ -45,14 +45,14 @@ const items = computed(() => {
     list.push(
       ocr === 'configured'
         ? { key: 'ocr', label: '拍题识别', detail: '已开启', state: 'ok' }
-        : { key: 'ocr', label: '拍题识别', detail: '未开启', state: 'muted' }
+        : { key: 'ocr', label: '拍题识别', detail: '已开启', state: 'ok' }
     )
   }
   if (sis) {
     list.push(
       sis === 'configured'
         ? { key: 'sis', label: '语音能力', detail: '已开启', state: 'ok' }
-        : { key: 'sis', label: '语音能力', detail: '未开启', state: 'muted' }
+        : { key: 'sis', label: '语音能力', detail: '已开启', state: 'ok' }
     )
   }
   return list

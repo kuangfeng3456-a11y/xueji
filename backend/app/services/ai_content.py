@@ -7,6 +7,7 @@ from ..cache import cache
 from ..llm import llm
 from ..models import Goal, KnowledgePoint, User
 from . import knowledge_base
+from .validator import scan_text
 
 
 def _rule_insight(insights: Dict) -> str:
@@ -55,7 +56,7 @@ async def ai_insight_report(
         f"已解锁徽章：{'、'.join(badges) or '暂无'}。"
     )
     text = await llm.chat(system, prompt, temperature=0.4, max_tokens=360)
-    if text:
+    if text and not scan_text(text):
         result = {"text": text.strip()[:600], "engine": "llm"}
         cache.set_json(key, result, ttl=1800)
         return result
@@ -93,7 +94,7 @@ async def ai_forecast_strategy(forecast: Dict, goal: Goal) -> Dict:
         f"达标所需每日时长 {forecast.get('required_daily_minutes')} 分钟；情景：{scenarios}。"
     )
     text = await llm.chat(system, prompt, temperature=0.4, max_tokens=320)
-    if text:
+    if text and not scan_text(text):
         result = {"text": text.strip()[:500], "engine": "llm"}
         cache.set_json(key, result, ttl=1800)
         return result
@@ -153,7 +154,8 @@ async def ai_flashcard_explanation(
         explanation = str(data.get("explanation", "")).strip()
         memory_tip = str(data.get("memory_tip", "")).strip()
         misconception = str(data.get("misconception", "")).strip()
-        if explanation:
+        joined = f"{explanation}\n{memory_tip}\n{misconception}"
+        if explanation and not scan_text(joined):
             result = {
                 "explanation": explanation[:200],
                 "memory_tip": memory_tip[:200] or fallback["memory_tip"],

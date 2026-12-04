@@ -189,7 +189,7 @@ def test_describe_integrations_reports_local_defaults():
     assert items["database"]["status"] == "not_configured"
     assert items["database"]["detail"] == "SQLite（开发模式，未接入 RDS）"
     assert items["cache"]["configured"] is False
-    assert items["cache"]["detail"] == "内存缓存（未接入 DCS Redis；DCS 公网暂不可达）"
+    assert items["cache"]["detail"] == "内存缓存（未接入 DCS Redis）"
     assert items["storage"]["detail"] == "/data/uploads"
     assert items["speech"]["status"] == "degraded"
     assert items["ocr"]["status"] == "not_configured"

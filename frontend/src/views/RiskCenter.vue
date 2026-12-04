@@ -1,10 +1,12 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
+import ColdStart from '../components/ColdStart.vue'
 import { store, notify } from '../store'
 import DetailModal from '../components/DetailModal.vue'
 
 const loading = ref(true)
+const insufficient = ref(false)
 const risks = ref([])
 const detail = ref(null)
 const cockpit = ref(null)
@@ -97,17 +99,15 @@ onMounted(() => {})
 </script>
 
 <template>
+  <ColdStart @update:insufficient="(v) => (insufficient = v)" />
   <div v-if="!store.currentGoalId" class="empty">
-    还没有考试目标。请先到 <router-link class="link-btn" to="/goal">目标与资料</router-link> 创建目标。
+    还没有考试目标。请先到 <router-link class="link-btn" to="/setup">开始设置</router-link>。
   </div>
 
-  <div v-else class="stack">
+  <div v-else-if="!insufficient" class="stack">
     <div class="hero">
-      <h1>风险救援中心</h1>
-      <p>
-        系统持续监测五类风险：知识、时间、执行、记忆、策略。每条风险都给出触发原因、
-        建议动作，以及调整前后的准备度对比；你确认后系统才会改计划。
-      </p>
+      <h1>风险救援</h1>
+      <p>五类风险：知识、时间、执行、记忆、策略。确认后才改计划。</p>
       <div class="hero-meta">
         <div class="hero-meta-item">
           <strong>{{ cockpit?.readiness.score }}%</strong>
@@ -291,7 +291,7 @@ onMounted(() => {})
         <div class="kv"><span>自动监测</span><strong>系统持续监测，不需要手动触发</strong></div>
         <div class="kv"><span>确认执行</span><strong>风险不会自动执行，需要你确认后才会调整</strong></div>
         <div class="kv"><span>前后对比</span><strong>每次调整都会给出调整前后的准备度对比</strong></div>
-        <div class="kv"><span>可追溯</span><strong>所有调整都会写入学习证据链，可追溯可复盘</strong></div>
+        <div class="kv"><span>可追溯</span><strong>调整已记录</strong></div>
       </div>
     </div>
 

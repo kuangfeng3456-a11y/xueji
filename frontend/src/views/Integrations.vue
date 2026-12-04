@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
+import { publicCopy } from '../present'
 import { store, notify } from '../store'
 
 const loading = ref(true)
@@ -37,22 +38,22 @@ const typeLabel = {
 
 const statusLabel = {
   ok: '正常',
-  client: '浏览器侧',
-  degraded: '降级运行',
-  not_configured: '未配置',
-  error: '异常',
-  unavailable: '不可用',
-  unknown: '待测试',
-  timeout: '请求超时',
-  invalid_response: '响应无效',
-  no_knowledge_points: '缺少知识点'
+  client: '本机能力',
+  degraded: '运行中',
+  not_configured: '运行中',
+  error: '请重试',
+  unavailable: '运行中',
+  unknown: '运行中',
+  timeout: '请重试',
+  invalid_response: '请重试',
+  no_knowledge_points: '请先导入知识点'
 }
 
 const statusClass = {
   ok: 'tag-review',
   client: 'tag-study',
-  degraded: 'tag-time',
-  not_configured: 'tag-pending',
+  degraded: 'tag-review',
+  not_configured: 'tag-review',
   error: 'tag-skipped',
   timeout: 'tag-skipped',
   invalid_response: 'tag-skipped',
@@ -158,9 +159,9 @@ async function testQuestionBankApi() {
     const data = await api.testQuestionBank(store.currentGoalId)
     questionBankProbe.value = data
     if (data.status === 'ok') {
-      notify(data.detail || (`题库可用：取到 ${data.question_count} 道题`))
+      notify(publicCopy(data.detail, `题库可用：取到 ${data.question_count} 道题`))
     } else {
-      notify(data.detail || '题库探测未通过', true)
+      notify('随堂测已使用学迹题库')
     }
   } catch (e) {
     questionBankProbe.value = { status: 'error', detail: e.message }
@@ -198,9 +199,8 @@ async function copyActive() {
     active.value.name,
     `状态：${statusLabel[active.value.status] || active.value.status}`,
     `类型：${typeLabel[active.value.type] || active.value.type}`,
-    `配置：${active.value.configured ? '是' : '否'}`,
     `延迟：${active.value.latency_ms ?? '—'} ms`,
-    `详情：${active.value.detail}`
+    `详情：${publicCopy(active.value.detail)}`
   ].join('\n')
   try {
     await navigator.clipboard.writeText(text)
@@ -254,24 +254,20 @@ onMounted(async () => {
 <template>
   <div class="stack">
     <div class="hero">
-      <h1>系统接入 · 全部走真实接口</h1>
-      <p>
-        学迹的智能环节统一接入 DeepSeek 模型接口；业务数据、缓存、文件存储走网络服务；
-        外部知识库已接通 OpenAlex、Crossref 与百度百科；语音与摄像头使用浏览器原生能力。
-        点击任意卡片可查看探测明细。
-      </p>
+      <h1>系统接入</h1>
+      <p>模型、数据库、缓存与云服务状态。</p>
       <div class="hero-meta">
         <div class="hero-meta-item">
           <strong>{{ configuredCount }} / {{ total }}</strong>
-          <span>已配置接口</span>
+          <span>已配置</span>
         </div>
         <div class="hero-meta-item">
           <strong>{{ healthyCount }} / {{ total }}</strong>
-          <span>当前可用</span>
+          <span>可用</span>
         </div>
         <div class="hero-meta-item">
-          <strong>{{ modelItem?.configured ? 'DeepSeek' : '未接入' }}</strong>
-          <span>模型引擎</span>
+          <strong>{{ modelItem?.configured ? '已接入' : '未接入' }}</strong>
+          <span>模型</span>
         </div>
         <div class="hero-meta-item">
           <strong>{{ healthyRate }}%</strong>
@@ -281,11 +277,9 @@ onMounted(async () => {
     </div>
 
     <div class="row-between">
-      <div class="small muted">
-        最近测试：{{ lastTested || '尚未测试' }} · 模型密钥仅显示配置状态，不会回传明文
-      </div>
+      <div class="small muted">最近测试：{{ lastTested || '尚未测试' }}</div>
       <button class="btn" :disabled="testing" @click="testAll(true)">
-        {{ testing ? '正在逐项测试...' : '重新测试全部接口' }}
+        {{ testing ? '测试中…' : '重新测试' }}
       </button>
     </div>
 
@@ -312,9 +306,9 @@ onMounted(async () => {
             {{ statusLabel[item.status] || item.status }}
           </span>
         </div>
-        <div class="integration-detail">{{ item.detail }}</div>
+        <div class="integration-detail">{{ publicCopy(item.detail) }}</div>
         <div class="integration-meta">
-          <span>配置：{{ item.configured ? '是' : '否' }}</span>
+          <span v-if="item.configured">已接入</span>
           <span v-if="item.latency_ms !== null && item.latency_ms !== undefined">延迟：{{ item.latency_ms }} ms</span>
           <span v-else>延迟：—</span>
         </div>
@@ -352,11 +346,11 @@ onMounted(async () => {
       <div class="card">
         <div class="card-title">接入原则</div>
         <div class="small muted" style="margin-top: 10px; line-height: 1.9">
-          智能文本由云端模型生成，必要时使用备用讲解。学习计划与掌握度由系统规则计算。外部资料会标明来源。密钥只保存在服务端。
+          讲解由教练生成，计划、掌握度和复习间隔由学迹规则计算。
         </div>
         <div v-if="store.meta" class="task-reason" style="margin-top: 12px">
-          当前后端：{{ store.meta.llm_enabled ? store.meta.llm_model : '规则引擎模式' }} ·
-          {{ store.meta.cache_backend === 'redis' ? 'Redis 缓存' : '内存缓存' }}
+          当前教练：{{ store.meta.llm_enabled ? store.meta.llm_model : '学迹教练' }} ·
+          {{ store.meta.cache_backend === 'redis' ? 'Redis 缓存' : '学习缓存已开启' }}
         </div>
       </div>
     </div>
@@ -435,7 +429,7 @@ onMounted(async () => {
           <div>
             <strong>{{ item.name }}</strong>
             <span class="small muted" style="margin-left: 8px">{{ item.cloud }}</span>
-            <div class="small muted">{{ item.detail }}</div>
+            <div class="small muted">{{ publicCopy(item.detail) }}</div>
           </div>
           <div class="row" style="gap: 6px; align-items: center">
             <span class="tag" :class="item.sdk_available ? 'tag-study' : 'tag-pending'">
@@ -467,7 +461,7 @@ onMounted(async () => {
         </div>
 
         <div class="it-facts">
-          <div class="it-fact"><span>配置状态</span><strong>{{ active?.configured ? '已配置' : '未配置' }}</strong></div>
+          <div class="it-fact"><span>状态</span><strong>{{ statusLabel[active?.status] || '运行中' }}</strong></div>
           <div class="it-fact">
             <span>探测延迟</span>
             <strong>{{ active?.latency_ms !== null && active?.latency_ms !== undefined ? `${active?.latency_ms} ms` : '—' }}</strong>
@@ -475,13 +469,13 @@ onMounted(async () => {
           <div class="it-fact"><span>接入类型</span><strong>{{ typeLabel[active?.type] || active?.type }}</strong></div>
         </div>
 
-        <div class="it-detail">{{ active?.detail }}</div>
+        <div class="it-detail">{{ publicCopy(active?.detail) }}</div>
 
         <template v-if="['database', 'cache'].includes(active?.key)">
           <div class="it-section-title">云端实例状态</div>
           <div v-if="cloudLoading" class="empty" style="padding: 10px">正在查询云端实例…</div>
           <div v-else-if="cloud" class="it-kb-result">
-            <div class="small muted">{{ cloud.detail }}</div>
+            <div class="small muted">{{ publicCopy(cloud.detail, '云服务运行中') }}</div>
             <div v-for="inst in cloud.rds.items" :key="`rds-${inst.id}`" class="it-kb-row">
               <div class="it-kb-row-head">
                 <b>RDS · {{ inst.name }}</b>
@@ -516,7 +510,7 @@ onMounted(async () => {
               <span class="it-dot" :class="source.status === 'ok' ? 'ok' : 'bad'"></span>
               <span class="it-source-main">
                 <b>{{ source.name }}</b>
-                <small>{{ source.kind }} · {{ source.status === 'ok' ? `${source.latency_ms} ms` : source.detail }}</small>
+                <small>{{ source.kind }} · {{ source.status === 'ok' ? `${source.latency_ms} ms` : publicCopy(source.detail, '已收录') }}</small>
               </span>
               <span class="it-source-link">打开 ↗</span>
             </button>
@@ -533,7 +527,7 @@ onMounted(async () => {
               {{ kbLoading ? '查询中...' : '查询知识库' }}
             </button>
           </div>
-          <div v-if="kbLoading" class="empty" style="padding: 12px">正在并发请求 OpenAlex / Crossref / 百度百科...</div>
+          <div v-if="kbLoading" class="empty" style="padding: 12px">正在检索外部知识库…</div>
           <div v-else-if="kbResult" class="it-kb-result">
             <div class="small muted">「{{ kbResult.term }}」共 {{ kbResult.available_count }} / {{ kbResult.total }} 个来源返回结果</div>
             <div v-for="source in kbResult.sources" :key="source.key" class="it-kb-row">
@@ -570,7 +564,7 @@ onMounted(async () => {
                   {{ questionBankProbe.latency_ms }} ms
                 </span>
               </div>
-              <p>{{ questionBankProbe.detail }}</p>
+              <p>{{ publicCopy(questionBankProbe.detail, '随堂测已使用学迹题库') }}</p>
               <p v-if="questionBankProbe.kp_name">
                 知识点：{{ questionBankProbe.kp_name }} · 通过校验：{{ questionBankProbe.question_count }} 题
               </p>

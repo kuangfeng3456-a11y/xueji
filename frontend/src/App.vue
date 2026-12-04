@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { api } from './api'
 import { store, logout, syncGoalSelection, notify, currentGoal, needsSetup, markSetupDone, markGoalsLoaded, refreshGoalDays, daysLeft } from './store'
 import { visibleSections, prefetchSection } from './sections'
-import { prefetchDashboard, prefetchPlanTasks, prefetchCommon, prefetchSectionData } from './dashCache'
+import { prefetchDashboard, prefetchPlanTasks, prefetchCommon, prefetchSectionData, prefetchStudentPath } from './dashCache'
 import GoalSwitcher from './components/GoalSwitcher.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 
@@ -75,7 +75,8 @@ async function boot() {
     else if (needsSetup() && !route.meta.setup && !route.meta.public) {
       router.replace('/setup')
     }
-    // 预热各板块主接口：本地 + 华为云缓存，切页不再等数据库
+    // 学生主路径先并行预热，其余板块等浏览器空闲再排队
+    prefetchStudentPath(api, store)
     prefetchDashboard(api, store)
     prefetchPlanTasks(api, store)
     const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 600))
@@ -216,7 +217,13 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div v-if="store.toast" class="toast" :class="{ error: store.toast.error }" role="status">
+    <div
+      v-if="store.toast"
+      class="toast"
+      :class="{ error: store.toast.error }"
+      role="status"
+      :aria-live="store.toast.error ? 'assertive' : 'polite'"
+    >
       {{ store.toast.message }}
     </div>
 

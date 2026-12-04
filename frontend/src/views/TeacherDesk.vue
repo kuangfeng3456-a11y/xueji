@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
+import { publicCopy } from '../present'
 import { notify } from '../store'
 import AppSelect from '../components/AppSelect.vue'
 
@@ -209,7 +210,7 @@ onMounted(() => {
         <div class="stack" style="margin-top: 10px">
           <div v-for="(item, index) in data.suggestions" :key="index" class="task-reason" style="margin-top: 0">{{ item }}</div>
         </div>
-        <div class="small muted" style="margin-top: 10px">{{ data.note }}</div>
+        <div v-if="publicCopy(data.note, '')" class="small muted" style="margin-top: 10px">{{ publicCopy(data.note, '') }}</div>
       </div>
     </div>
 

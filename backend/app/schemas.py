@@ -179,9 +179,24 @@ class KnowledgePointOut(BaseModel):
     next_review_at: Optional[date] = None
 
 
+class MaterialPointIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    parent: Optional[str] = None
+    weight: float = 1.0
+
+
+class MaterialPreviewOut(BaseModel):
+    points: List[MaterialPointIn] = []
+    engine: str = "llm-off"
+
+
 class MaterialTextIn(BaseModel):
     filename: str = Field(default="粘贴的资料", max_length=120)
     content: str = Field(min_length=1)
+    # 浏览器侧已抽好的知识点：服务端直接落库，跳过慢 LLM
+    points: Optional[List[MaterialPointIn]] = None
+    engine: Optional[str] = Field(default=None, max_length=32)
+    prefer_fast: bool = False
 
 
 class MaterialOut(BaseModel):
@@ -365,6 +380,27 @@ class DailyReviewIn(BaseModel):
         return (v or "").strip()
 
 
+class PracticeTodayOut(BaseModel):
+    completed: int = 0
+    target: int = 20
+    remaining: int = 20
+    missed: int = 0
+    starred: int = 0
+    due: int = 0
+    day: Optional[date] = None
+    trail_reason: str = ""
+    coach_line: str = ""
+    focus_minutes: int = 0
+    lesson_count: int = 0
+    quiz_wrong: int = 0
+    trail_empty: bool = True
+    teachback_passed: int = 0
+    teachback_pending: int = 0
+    teachback_contrast: int = 0
+    teachback_skipped: int = 0
+    teachback_line: str = ""
+
+
 class DailyReviewOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -378,6 +414,8 @@ class DailyReviewOut(BaseModel):
     completed_tasks: int = 0
     planned_minutes: int = 0
     done_minutes: int = 0
+    practice_completed: int = 0
+    practice_target: int = 20
     updated_at: datetime
 
 
@@ -396,6 +434,7 @@ class DashboardOut(BaseModel):
     rhythm: Optional[RhythmOut] = None
     auto_adjust: Optional[AutoAdjustOut] = None
     daily_review: Optional[DailyReviewOut] = None
+    practice_today: Optional[PracticeTodayOut] = None
     loop_steps: List["LoopStepOut"] = []
     week_activity: List["WeekMarkOut"] = []
     next_step: str = ""
@@ -484,6 +523,14 @@ class BuddyAdd(BaseModel):
     username: str = Field(min_length=3, max_length=32)
 
 
+class FriendRequestIn(BaseModel):
+    username: str = Field(min_length=1, max_length=32)
+
+
+class DirectMessageIn(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+
+
 class BuddyProfile(BaseModel):
     user_id: int
     username: str
@@ -557,6 +604,9 @@ class SkillPackageCreateIn(BaseModel):
 class PhotoUploadOut(BaseModel):
     url: str
     filename: str
+    ocr_text: str = ""
+    ocr_status: str = "skipped"
+    prefill: Optional[dict] = None
 
 class FocusStartIn(BaseModel):
     goal_id: int
@@ -644,6 +694,13 @@ class AIReportOut(BaseModel):
     engine: str = "rule"
 
 
+class DataStatusOut(BaseModel):
+    insufficient_data: bool = False
+    samples: int = 0
+    required: int = 3
+    message: str = ""
+
+
 class InsightsOut(BaseModel):
     heatmap: List[HeatmapDayOut] = []
     radar: List[RadarDimensionOut] = []
@@ -654,6 +711,7 @@ class InsightsOut(BaseModel):
     total_minutes: int = 0
     active_days: int = 0
     ai_report: Optional[AIReportOut] = None
+    data_status: Optional[DataStatusOut] = None
 
 
 class ForecastPointOut(BaseModel):
@@ -679,6 +737,7 @@ class ForecastOut(BaseModel):
     scenarios: List[ForecastScenarioOut] = []
     ai_strategy: str = ""
     ai_engine: str = "rule"
+    scenario_model: str = ""
 
 
 class ApplyForecastIn(BaseModel):
@@ -728,6 +787,7 @@ class FlashcardExplainOut(BaseModel):
 
 class QuizGenerateIn(BaseModel):
     kp_id: Optional[int] = None
+    kp_ids: Optional[List[int]] = None
     count: int = Field(default=3, ge=1, le=6)
 
 
@@ -741,12 +801,14 @@ class QuizMaterialOut(BaseModel):
     audio_script: Optional[str] = None
     transcript: Optional[str] = None
     word_count: Optional[int] = None
+    bank: Optional[List[str]] = None
+    paragraphs: Optional[List[dict]] = None
 
 
 class QuizQuestionOut(BaseModel):
     index: int
     question: str
-    options: List[str]
+    options: List[str] = []
     kp_id: Optional[int] = None
     kp_name: Optional[str] = None
     source: Optional[str] = None
@@ -754,6 +816,14 @@ class QuizQuestionOut(BaseModel):
     difficulty: Optional[int] = None
     # 阅读/听力题共享的材料；没有材料时为空
     material: Optional[QuizMaterialOut] = None
+    # choice=选择题；writing=写作练习；translation=中译英开放作答
+    format: str = "choice"
+    hint: Optional[str] = None
+    min_words: Optional[int] = None
+    # 翻译题展示用中文原句（参考译文不在此下发）
+    source_text: Optional[str] = None
+    # 与 options 等长；正确项为 null。不泄漏答案下标
+    distractor_causes: Optional[List[Optional[str]]] = None
 
 
 class QuizGenerateOut(BaseModel):
@@ -764,7 +834,8 @@ class QuizGenerateOut(BaseModel):
 
 class QuizSubmitIn(BaseModel):
     quiz_id: str
-    answers: List[int] = []
+    # 选择题为选项下标；写作题为作答文本
+    answers: List[object] = []
 
 
 class QuizWrongOut(BaseModel):
@@ -833,6 +904,7 @@ class KnowledgeGraphOut(BaseModel):
     candidates: List[GapOut] = []
     verified: List[GapOut] = []
     fixed_count: int = 0
+    data_status: Optional[DataStatusOut] = None
 
 
 class RiskOut(BaseModel):
@@ -864,6 +936,7 @@ class CockpitOut(BaseModel):
     gap_count: int = 0
     verified_gap_count: int = 0
     experiment_count: int = 0
+    data_status: Optional[DataStatusOut] = None
 
 
 class SimulationPlanOut(BaseModel):
@@ -885,6 +958,7 @@ class SimulationOut(BaseModel):
     uncertainty: str = ""
     plans: List[SimulationPlanOut] = []
     recommendation: str = ""
+    data_status: Optional[DataStatusOut] = None
 
 
 class ExperimentCreateIn(BaseModel):
@@ -948,6 +1022,7 @@ class TwinOut(BaseModel):
     mistake_distribution: List[TwinMistakeOut] = []
     behavior_trend: List[TwinTrendOut] = []
     strategy_ranking: List[TwinStrategyOut] = []
+    data_status: Optional[DataStatusOut] = None
 
 class ProbeGenerateIn(BaseModel):
     kind: str = Field(default="probe", max_length=16)
@@ -1039,6 +1114,7 @@ class CognitiveLoadOut(BaseModel):
     advice: str = ""
     recommended_tasks: int = 3
     recommended_minutes: int = 90
+    data_status: Optional[DataStatusOut] = None
 
 
 class CognitiveLoadApplyIn(BaseModel):
@@ -1083,6 +1159,8 @@ class RiskItemOut(BaseModel):
 
 
 class RiskForecastOut(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
     items: List[RiskItemOut] = []
     active_count: int = 0
     high_count: int = 0
@@ -1091,6 +1169,7 @@ class RiskForecastOut(BaseModel):
     thresholds: Dict[str, float] = {}
     model_version: str = ""
     weights: Dict[str, float] = {}
+    data_status: Optional[DataStatusOut] = None
 
 
 class RiskVerifyIn(BaseModel):
@@ -1126,6 +1205,7 @@ class DebateOut(BaseModel):
     arbiter: Optional[DebateArbiterOut] = None
     engine: str = "rule"
     created_at: Optional[datetime] = None
+    data_status: Optional[DataStatusOut] = None
 
 
 class AgentRunOut(BaseModel):

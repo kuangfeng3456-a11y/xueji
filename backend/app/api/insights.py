@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import date, timedelta
 from typing import Optional
@@ -20,6 +21,7 @@ from ..schemas import (
 )
 from ..services.ai_content import ai_forecast_strategy, ai_insight_report
 from ..services.auto_schedule import auto_adjust_today
+from ..services.data_status import attach_status, practice_status
 from ..services.forecast import build_forecast
 from ..services.insights import build_insights
 from ..services.planner import replan
@@ -36,7 +38,8 @@ def goal_twin(
     user: User = Depends(get_current_user),
 ) -> TwinOut:
     goal = get_user_goal(goal_id, user, db)
-    return TwinOut(**build_twin(db, user, goal))
+    data = attach_status(db, user.id, goal.id, build_twin(db, user, goal))
+    return TwinOut(**data)
 
 
 @router.get("/goals/{goal_id}/twin/forecast", response_model=TwinForecastOut)
@@ -56,9 +59,31 @@ async def goal_insights(
     user: User = Depends(get_current_user),
 ) -> InsightsOut:
     goal = get_user_goal(goal_id, user, db)
-    data = build_insights(db, user.id, goal.id)
-    data["ai_report"] = await ai_insight_report(db, user, goal, data)
+
+    def _build():
+        built = build_insights(db, user.id, goal.id)
+        return built, practice_status(db, user.id, goal.id)
+
+    data, status = await asyncio.to_thread(_build)
+    if status.get("insufficient_data"):
+        data["ai_report"] = {
+            "text": status.get("message") or "数据积累中：完成练习后开启诊断。",
+            "engine": "cold_start",
+        }
+    else:
+        data["ai_report"] = await ai_insight_report(db, user, goal, data)
+    attach_status(db, user.id, goal.id, data)
     return InsightsOut(**data)
+
+
+@router.get("/goals/{goal_id}/data-status")
+def goal_data_status(
+    goal_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    goal = get_user_goal(goal_id, user, db)
+    return practice_status(db, user.id, goal.id)
 
 
 @router.get("/goals/{goal_id}/forecast", response_model=ForecastOut)
@@ -69,7 +94,7 @@ async def goal_forecast(
     user: User = Depends(get_current_user),
 ) -> ForecastOut:
     goal = get_user_goal(goal_id, user, db)
-    data = build_forecast(db, user, goal, daily_minutes=daily_minutes)
+    data = await asyncio.to_thread(build_forecast, db, user, goal, daily_minutes)
     strategy = await ai_forecast_strategy(data, goal)
     data["ai_strategy"] = strategy["text"]
     data["ai_engine"] = strategy["engine"]

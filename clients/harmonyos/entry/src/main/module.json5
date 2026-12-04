@@ -13,8 +13,8 @@
     "pages": "$profile:main_pages",
     "metadata": [
       {
-        "name": "networkSecurityConfig",
-        "value": "$profile:network_config"
+        "name": "ohos.network.security.config",
+        "resource": "$profile:network_config"
       }
     ],
     "abilities": [

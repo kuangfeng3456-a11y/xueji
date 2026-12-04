@@ -6,7 +6,7 @@ import { http } from '@kit.NetworkKit';
 import { speechRecognizer, textToSpeech } from '@kit.CoreSpeechKit';
 import { util } from '@kit.ArkTS';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
-import { ApiClient, readField } from '../common/ApiClient';
+import { ApiClient, jsonEscape, parseObject, readArray, readField, readStringArray, UploadFields } from '../common/ApiClient';
 import { AppNav } from '../common/AppNav';
 
 interface ChatLine {
@@ -50,7 +50,7 @@ struct CoachPage {
           http.RequestMethod.GET,
           '/dashboard?goal_id=' + this.client.goalId
         );
-        const step = readField(JSON.parse(boardText) as ESObject, 'next_step');
+        const step = readField(parseObject(boardText), 'next_step');
         if (step.length > 0) {
           this.note = step;
         }
@@ -59,8 +59,8 @@ struct CoachPage {
       }
     }
     try {
-      const listed = JSON.parse(await this.client.request(http.RequestMethod.GET, '/coach/sessions')) as ESObject;
-      const items = listed['items'] as Array<ESObject>;
+      const listed = parseObject(await this.client.request(http.RequestMethod.GET, '/coach/sessions'));
+      const items = readArray(listed, 'items');
       const chips: SessionChip[] = [];
       if (items) {
         for (let i = 0; i < items.length && i < 6; i++) {
@@ -86,10 +86,10 @@ struct CoachPage {
     }
     let body = '{"title":"语音教练"}';
     if (this.client.goalId.length > 0) {
-      body = '{"title":"语音教练","goal_id":' + this.client.goalId + '}';
+      body = '{"title":"语音教练","goal_id":"' + jsonEscape(this.client.goalId) + '"}';
     }
     const text = await this.client.request(http.RequestMethod.POST, '/coach/sessions', body);
-    const data = JSON.parse(text) as ESObject;
+    const data = parseObject(text);
     this.sessionId = readField(data, 'id');
     const chip: SessionChip = { id: this.sessionId, title: '新的对话' };
     const next: SessionChip[] = [chip];
@@ -108,8 +108,8 @@ struct CoachPage {
       return;
     }
     const text = await this.client.request(http.RequestMethod.GET, '/coach/sessions/' + this.sessionId);
-    const data = JSON.parse(text) as ESObject;
-    const messages = data['messages'] as Array<ESObject>;
+    const data = parseObject(text);
+    const messages = readArray(data, 'messages');
     const next: ChatLine[] = [];
     if (messages) {
       for (let i = 0; i < messages.length; i++) {
@@ -130,8 +130,8 @@ struct CoachPage {
     }
     try {
       const text = await this.client.request(http.RequestMethod.POST, '/coach/sessions/' + this.sessionId + '/close', '{}');
-      const data = JSON.parse(text) as ESObject;
-      const lines = data['takeaways'] as Array<string>;
+      const data = parseObject(text);
+      const lines = readStringArray(data, 'takeaways');
       let summary = '';
       if (lines) {
         for (let i = 0; i < lines.length && i < 3; i++) {
@@ -158,14 +158,14 @@ struct CoachPage {
       const escaped = content.trim().replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
       let payload = '{"text":"' + escaped + '"}';
       if (this.client.goalId.length > 0) {
-        payload = '{"text":"' + escaped + '","goal_id":' + this.client.goalId + '}';
+        payload = '{"text":"' + escaped + '","goal_id":"' + jsonEscape(this.client.goalId) + '"}';
       }
       const text = await this.client.request(
         http.RequestMethod.POST,
         '/coach/sessions/' + this.sessionId + '/messages',
         payload
       );
-      const data = JSON.parse(text) as ESObject;
+      const data = parseObject(text);
       this.draft = '';
       await this.loadMessages();
       const answer = readField(data, 'answer');
@@ -237,9 +237,10 @@ struct CoachPage {
         await this.openSession();
       }
       const cached = await this.client.copyUriToCache(result[0], 'speech.wav');
-      const fields: Record<string, string> = { audio_format: 'wav' };
+      const fields = new UploadFields();
+      fields.put('audio_format', 'wav');
       if (this.client.goalId.length > 0) {
-        fields['goal_id'] = this.client.goalId;
+        fields.put('goal_id', this.client.goalId);
       }
       const text = await this.client.upload(
         '/coach/sessions/' + this.sessionId + '/voice',
@@ -248,7 +249,7 @@ struct CoachPage {
         'audio/wav',
         fields
       );
-      const data = JSON.parse(text) as ESObject;
+      const data = parseObject(text);
       const status = readField(data, 'status');
       if (status === 'ok') {
         this.note = '云端语音识别';
@@ -288,7 +289,7 @@ struct CoachPage {
         expectDataType: http.HttpDataType.STRING
       });
       client.destroy();
-      const data = JSON.parse(this.client.asText(response.result)) as ESObject;
+      const data = parseObject(this.client.asText(response.result));
       const audio = readField(data, 'audio_b64');
       if (readField(data, 'status') === 'ok' && audio.length > 0) {
         await this.playBase64(audio);
@@ -319,8 +320,16 @@ struct CoachPage {
 
   async speakOnDevice(content: string): Promise<void> {
     try {
-      const engine = await textToSpeech.createEngine({ language: 'zh-CN', online: 1 });
-      engine.speak(content, { requestId: 'tts' + Date.now().toString() });
+      const params: textToSpeech.CreateEngineParams = {
+        language: 'zh-CN',
+        person: 0,
+        online: 1
+      };
+      const engine = await textToSpeech.createEngine(params);
+      const speakParams: textToSpeech.SpeakParams = {
+        requestId: 'tts' + Date.now().toString()
+      };
+      engine.speak(content, speakParams);
     } catch (err) {
       promptAction.showToast({ message: '本机朗读不可用，请阅读文字回复' });
     }

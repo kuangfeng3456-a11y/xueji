@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { rollup } from 'rollup'
 import { parse, compileScript, compileTemplate, compileStyle, rewriteDefault } from '@vue/compiler-sfc'
@@ -97,10 +98,11 @@ async function build() {
 
   await bundle.write({
     dir: outDir,
-    format: 'iife',
-    name: 'XuejiApp',
-    entryFileNames: 'assets/app.js',
-    inlineDynamicImports: true,
+    format: 'es',
+    // 入口也带内容哈希，避免 index 用 app.js?v=hash、懒加载却 import ./app.js 打到旧缓存
+    entryFileNames: 'assets/app-[hash].js',
+    chunkFileNames: 'assets/[name]-[hash].js',
+    compact: true,
     sourcemap: false
   })
   await bundle.close()
@@ -108,7 +110,7 @@ async function build() {
   // 样式产物只合并启用中的样式表。
   // theme.css（纸感编辑风）已停用：它的选择器优先级更高，会把 style.css 的 SaaS 主题覆盖回米色。
   // 如需临时回滚，设置环境变量 XUEJI_THEME=paper 即可。
-  const cssFiles = ['src/style.css']
+  const cssFiles = ['src/style.css', 'src/ui.css']
     .concat(process.env.XUEJI_THEME === 'paper' ? ['src/theme.css'] : [])
     .map((file) => path.join(root, file))
   const css = cssFiles
@@ -116,20 +118,38 @@ async function build() {
     .map((file) => fs.readFileSync(file, 'utf8'))
     .concat(sfcStyles)
     .join('\n\n')
-  fs.writeFileSync(path.join(outDir, 'style.css'), css)
+  const cssHash = crypto.createHash('sha256').update(css).digest('hex').slice(0, 10)
+  const cssName = `style-${cssHash}.css`
+  fs.writeFileSync(path.join(outDir, cssName), css)
 
-  const hashOf = (file) =>
-    crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex').slice(0, 10)
-  const cssHash = hashOf(path.join(outDir, 'style.css'))
-  const jsHash = hashOf(path.join(outDir, 'assets/app.js'))
+  const entry = fs
+    .readdirSync(path.join(outDir, 'assets'))
+    .find((name) => /^app-[A-Za-z0-9_-]+\.js$/.test(name))
+  if (!entry) throw new Error('未找到打包入口 app-*.js')
+
   const html = fs
     .readFileSync(path.join(root, 'index.html'), 'utf8')
-    .replace('./style.css', `./style.css?v=${cssHash}`)
-    .replace('./assets/app.js', `./assets/app.js?v=${jsHash}`)
+    .replace('./style.css', `./${cssName}`)
+    .replace('./assets/app.js', `./assets/${entry}`)
   fs.writeFileSync(path.join(outDir, 'index.html'), html)
 
-  const appSize = fs.statSync(path.join(outDir, 'assets/app.js')).size
-  console.log(`构建完成：dist/index.html, dist/assets/app.js (${(appSize / 1024).toFixed(1)} KB)`)
+  // 预生成 gzip，答辩静态托管或反向代理可直接送压缩包
+  for (const rel of [`assets/${entry}`, cssName]) {
+    const file = path.join(outDir, rel)
+    if (!fs.existsSync(file)) continue
+    const raw = fs.readFileSync(file)
+    fs.writeFileSync(`${file}.gz`, zlib.gzipSync(raw, { level: 9 }))
+  }
+
+  const appSize = fs.statSync(path.join(outDir, 'assets', entry)).size
+  const gzSize = fs.existsSync(path.join(outDir, 'assets', `${entry}.gz`))
+    ? fs.statSync(path.join(outDir, 'assets', `${entry}.gz`)).size
+    : 0
+  console.log(
+    `构建完成：dist/index.html, dist/assets/${entry} (${(appSize / 1024).toFixed(1)} KB` +
+      (gzSize ? ` / gzip ${(gzSize / 1024).toFixed(1)} KB` : '') +
+      ')'
+  )
 }
 
 build().catch((error) => {

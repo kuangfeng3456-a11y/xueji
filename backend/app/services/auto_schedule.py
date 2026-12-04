@@ -27,10 +27,27 @@ def _day_tasks(db: Session, user_id: int, goal_id: int, today: date) -> List[Tas
 
 
 def auto_adjust_today(
-    db: Session, user: User, goal: Goal, today: Optional[date] = None
+    db: Session, user: User, goal: Goal, today: Optional[date] = None, *, force: bool = False
 ) -> Dict:
+    """首页自动调整。同一目标同一天默认只执行一次，避免答辩翻页时计划漂移。"""
+    from ..cache import cache
+
     today = today or date.today()
     remain = days_left(goal.exam_date, today)
+    cache_key = f"auto_adjust:{user.id}:{goal.id}:{today.isoformat()}"
+    if not force and cache.get_json(cache_key):
+        active = _day_tasks(db, user.id, goal.id, today)
+        pending = [task for task in active if task.status == "pending"]
+        return {
+            "adjusted": False,
+            "summary": "",
+            "changes": [],
+            "days_left": remain,
+            "force_mode": bool(goal.force_mode),
+            "mandatory_remaining": len(pending),
+            "skipped_today": True,
+        }
+
     active = _day_tasks(db, user.id, goal.id, today)
     overdue = db.scalars(
         select(Task).where(
@@ -73,6 +90,12 @@ def auto_adjust_today(
 
     active = _day_tasks(db, user.id, goal.id, today)
     pending = [task for task in active if task.status == "pending"]
+    # 无论是否改动，当天只跑一次，避免首页反复触发重排
+    cache.set_json(
+        cache_key,
+        {"adjusted": adjusted, "summary": summary, "at": today.isoformat()},
+        ttl=86400,
+    )
     return {
         "adjusted": adjusted,
         "summary": summary,

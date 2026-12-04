@@ -113,6 +113,8 @@ def dry_run(args) -> None:
 
 def clients():
     from huaweicloudsdkcore.auth.credentials import BasicCredentials
+    from huaweicloudsdkcore.region.region import Region
+    from huaweicloudsdkcore.http.http_config import HttpConfig
     from huaweicloudsdkrds.v3 import RdsClient
     from huaweicloudsdkdcs.v2 import DcsClient
 
@@ -120,8 +122,24 @@ def clients():
         need("HUAWEICLOUD_SDK_AK"), need("HUAWEICLOUD_SDK_SK"), need("CLOUD_PROJECT_ID")
     )
     region = region_name()
-    rds = RdsClient.new_builder().with_credentials(credentials).with_region(region).build()
-    dcs = DcsClient.new_builder().with_credentials(credentials).with_region(region).build()
+    rds_region = Region(region, f"https://rds.{region}.myhuaweicloud.com")
+    dcs_region = Region(region, f"https://dcs.{region}.myhuaweicloud.com")
+    http_config = HttpConfig.get_default_config()
+    http_config.ignore_ssl_verification = True
+    rds = (
+        RdsClient.new_builder()
+        .with_http_config(http_config)
+        .with_credentials(credentials)
+        .with_region(rds_region)
+        .build()
+    )
+    dcs = (
+        DcsClient.new_builder()
+        .with_http_config(http_config)
+        .with_credentials(credentials)
+        .with_region(dcs_region)
+        .build()
+    )
     return rds, dcs
 
 
@@ -144,6 +162,7 @@ def wait_rds(rds, instance_id: str, timeout: int) -> str:
 def ensure_rds(rds, args) -> dict:
     from huaweicloudsdkrds.v3.model import (
         BackupStrategy,
+        ChargeInfo,
         CreateInstanceRequest,
         Datastore,
         Ha,
@@ -155,34 +174,49 @@ def ensure_rds(rds, args) -> dict:
     region = region_name()
     az = az_name(region)
     flavor = env("RDS_FLAVOR")
+    flavor_mode = "single"
+
+    def _number(value, default=999.0):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return default
+
     if not flavor:
         resp = rds.list_flavors(
             ListFlavorsRequest(database_name="MySQL", version_name="8.0")
         )
-        flavors = [
-            item
-            for item in (resp.flavors or [])
-            if getattr(item, "instance_mode", "") in ("Single", "single")
-        ] or list(resp.flavors or [])
-        flavors.sort(
-            key=lambda item: (
-                getattr(item, "vcpus", 99) or 99,
-                getattr(item, "ram", 9999) or 9999,
-            )
-        )
-        if not flavors:
-            raise SystemExit("未查询到 MySQL 8.0 规格，请设置 RDS_FLAVOR")
-        flavor = flavors[0].spec_code
+        candidates = []
+        for item in resp.flavors or []:
+            mode = str(getattr(item, "instance_mode", "") or "").lower()
+            az_status = getattr(item, "az_status", None) or {}
+            if mode != "single" or az_status.get(az) != "normal":
+                continue
+            spec_code = getattr(item, "spec_code", "") or ""
+            if not spec_code or "arm" in spec_code:
+                continue
+            candidates.append((
+                _number(getattr(item, "vcpus", None)),
+                _number(getattr(item, "ram", None)),
+                spec_code,
+            ))
+        candidates.sort()
+        if not candidates:
+            raise SystemExit(f"可用区 {az} 没有可售的 MySQL 8.0 单机规格，请设置 RDS_FLAVOR")
+        flavor = candidates[0][2]
         print(
             f"自动选择 RDS 规格: {flavor} "
-            f"（{getattr(flavors[0], 'vcpus', '?')}C/{getattr(flavors[0], 'ram', '?')}G）"
+            f"（{candidates[0][0]:.0f}C/{candidates[0][1]:.0f}G）"
         )
+    elif ".ha" in flavor:
+        flavor_mode = "ha"
 
     password = env("RDS_PASSWORD") or gen_password()
+    ha = Ha(mode="Ha", replication_mode="async") if flavor_mode == "ha" else None
     body = InstanceRequest(
         name=env("RDS_NAME", "xueji-mysql"),
         datastore=Datastore(type="MySQL", version="8.0"),
-        ha=Ha(mode="single"),
+        ha=ha,
         port=int(env("RDS_PORT", "3306")),
         password=password,
         backup_strategy=BackupStrategy(start_time="02:00-03:00", keep_days=7),
@@ -193,15 +227,13 @@ def ensure_rds(rds, args) -> dict:
         vpc_id=need("CLOUD_VPC_ID"),
         subnet_id=need("CLOUD_SUBNET_ID"),
         security_group_id=need("CLOUD_SECURITY_GROUP_ID"),
-        enterprise_project_id="0",
+        charge_info=ChargeInfo(charge_mode="postPaid"),
     )
     resp = rds.create_instance(CreateInstanceRequest(body=body))
     item = getattr(resp, "instance", None)
     instance_id = getattr(item, "id", None) if item else getattr(resp, "instance_id", None)
     if not instance_id:
-        raise SystemExit(
-            f"RDS 创建响应异常: {resp.to_dict() if hasattr(resp, 'to_dict') else resp}"
-        )
+        raise SystemExit("RDS 创建响应里没有实例 ID")
     print(f"RDS 实例已提交: {instance_id}")
     host = wait_rds(rds, instance_id, args.timeout)
     return {
@@ -211,6 +243,7 @@ def ensure_rds(rds, args) -> dict:
         "RDS_PASSWORD": password,
         "RDS_DATABASE": env("RDS_DATABASE", "xueji"),
         "RDS_NAME": env("RDS_NAME", "xueji-mysql"),
+        "RDS_INSTANCE_ID": instance_id,
     }
 
 

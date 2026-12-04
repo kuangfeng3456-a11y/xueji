@@ -9,6 +9,7 @@ try {
 }
 
 const storedGoal = Number(localStorage.getItem('xueji_goal') || 0)
+const setupDoneFlag = localStorage.getItem('xueji_setup_done') === '1'
 
 export const store = reactive({
   token: session.token || '',
@@ -17,7 +18,9 @@ export const store = reactive({
   currentGoalId: storedGoal > 0 ? storedGoal : null,
   meta: null,
   health: null,
-  toast: null
+  toast: null,
+  setupDone: setupDoneFlag,
+  _goalsLoaded: false
 })
 
 let toastTimer = null
@@ -37,11 +40,35 @@ export function logout() {
   store.goals = []
   store.currentGoalId = null
   store.health = null
+  store.setupDone = false
+  store._goalsLoaded = false
   localStorage.removeItem('xueji_session')
   sessionStorage.removeItem('xueji_session')
   localStorage.removeItem('xueji_goal')
+  localStorage.removeItem('xueji_setup_done')
   // 通知外层取消在途请求（由 main.js 监听），避免旧会话数据回写
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('xueji:logout'))
+}
+
+/** 首启三步完成后标记，避免反复打断已有用户。 */
+export function markSetupDone() {
+  store.setupDone = true
+  localStorage.setItem('xueji_setup_done', '1')
+}
+
+/** 无目标、或当前目标尚无知识点时，应进入首启向导。goals 未加载时不判定。 */
+export function needsSetup() {
+  if (store.setupDone) return false
+  if (!Array.isArray(store.goals)) return false
+  // boot 前 goals 为空数组且本地可能已有会话：交给 App.boot 再引导
+  if (!store._goalsLoaded) return false
+  if (!store.goals.length) return true
+  const goal = store.goals.find((item) => item.id === store.currentGoalId) || store.goals[0]
+  return !goal || Number(goal.knowledge_count || 0) <= 0
+}
+
+export function markGoalsLoaded() {
+  store._goalsLoaded = true
 }
 
 /** 局部更新当前用户信息（改昵称/学校后同步界面与本地会话）。 */
@@ -70,6 +97,28 @@ export function currentGoal() {
   return store.goals.find((goal) => goal.id === store.currentGoalId) || null
 }
 
+/** 按本地当天零点重算剩余天数，避免登录时缓存的 days_left 隔夜不更新。 */
+export function daysLeft(examDate) {
+  if (!examDate) return 0
+  const parts = String(examDate).slice(0, 10).split('-').map(Number)
+  if (parts.length !== 3 || parts.some((item) => !Number.isFinite(item))) return 0
+  const [year, month, day] = parts
+  const exam = new Date(year, month - 1, day)
+  const today = new Date()
+  exam.setHours(0, 0, 0, 0)
+  today.setHours(0, 0, 0, 0)
+  return Math.max(0, Math.round((exam.getTime() - today.getTime()) / 86400000))
+}
+
+/** 把接口里的 days_left 刷新成按本地日期计算的值。 */
+export function refreshGoalDays() {
+  if (!Array.isArray(store.goals)) return
+  store.goals = store.goals.map((goal) => ({
+    ...goal,
+    days_left: daysLeft(goal.exam_date)
+  }))
+}
+
 /** 平台超级管理员（开发者账号）：可见研发内部工具与管理后台。 */
 export function isSuperadmin() {
   return Boolean(store.user && store.user.is_superadmin)
@@ -87,7 +136,8 @@ export function syncGoalSelection() {
 export function notify(message, error = false) {
   store.toast = { message, error }
   clearTimeout(toastTimer)
+  // 成功提示短一些；错误多留一会，避免用户还没看清就消失
   toastTimer = setTimeout(() => {
     store.toast = null
-  }, 3600)
+  }, error ? 5600 : 2600)
 }

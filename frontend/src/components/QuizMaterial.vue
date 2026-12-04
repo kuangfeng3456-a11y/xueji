@@ -100,10 +100,9 @@ onBeforeUnmount(stop)
 
 <template>
   <div v-if="material" class="qm">
-    <!-- 阅读：文章正文 -->
-    <div v-if="kind === 'passage'" class="qm-passage">
+    <div v-if="kind === 'cloze' || kind === 'matching' || kind === 'passage'" class="qm-passage">
       <div class="qm-head">
-        <span class="qm-tag">Reading</span>
+        <span class="qm-tag">{{ kind === 'cloze' ? 'Cloze' : kind === 'matching' ? 'Match' : 'Reading' }}</span>
         <span class="qm-title">{{ title }}</span>
         <span class="qm-meta">{{ material.word_count }} 词</span>
         <button class="qm-mini" @click="collapsed = !collapsed">
@@ -111,7 +110,17 @@ onBeforeUnmount(stop)
         </button>
       </div>
       <div v-show="!collapsed" class="qm-body">
-        <p v-for="(item, index) in paragraphs" :key="index">{{ item }}</p>
+        <template v-if="kind === 'matching' && (material.paragraphs || []).length">
+          <p v-for="item in material.paragraphs" :key="item.label">
+            <b>[{{ item.label }}]</b> {{ item.text }}
+          </p>
+        </template>
+        <template v-else>
+          <p v-for="(item, index) in paragraphs" :key="index">{{ item }}</p>
+        </template>
+        <p v-if="kind === 'cloze' && (material.bank || []).length" class="qm-bank">
+          词库：{{ material.bank.join(' · ') }}
+        </p>
       </div>
     </div>
 

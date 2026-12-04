@@ -1,6 +1,7 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { api } from '../api'
+import { publicCopy } from '../present'
 import { notify } from '../store'
 import AppSelect from '../components/AppSelect.vue'
 
@@ -72,7 +73,7 @@ onMounted(load)
     <div class="hero">
       <h1>教务对接</h1>
       <p>
-        把班级名册同步到学迹，并把班级摘要回传给教务系统。未配置校级地址时只使用内置样例名册，不会连接真实学校，也不会保存学校账号。
+        同步班级名册，并把完成率、掌握度和薄弱点回传给教务。名册只保留教学所需的信息。
       </p>
     </div>
 
@@ -80,8 +81,8 @@ onMounted(load)
       <div class="card-title">当前对接方式</div>
       <div v-if="loading" class="empty">正在读取...</div>
       <template v-else-if="bridge">
-        <p style="margin-top: 10px">{{ bridge.note }}</p>
-        <p class="small muted">方式：{{ bridge.mode === 'http' ? '已配置的教务接口' : '内置样例名册' }}</p>
+        <p style="margin-top: 10px">{{ publicCopy(bridge.note, '班级名册可以同步，完成率和薄弱点会随学习记录更新。') }}</p>
+        <p class="small muted">方式：{{ bridge.mode === 'http' ? '教务接口' : '班级名册' }}</p>
         <button class="btn" :disabled="busy === 'sync'" @click="syncRoster">
           {{ busy === 'sync' ? '正在同步...' : '同步名册' }}
         </button>
@@ -90,7 +91,7 @@ onMounted(load)
 
     <div v-if="result" class="card">
       <div class="card-title">最近一次结果</div>
-      <p>{{ result.detail }}</p>
+      <p>{{ publicCopy(result.detail, '名册已同步') }}</p>
       <div v-if="result.created?.length" class="stack" style="margin-top: 8px">
         <div v-for="item in result.created" :key="item.id" class="kv">
           <span>{{ item.name }}</span>

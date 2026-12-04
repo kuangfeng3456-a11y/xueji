@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { promptAction, router } from '@kit.ArkUI';
 import { http } from '@kit.NetworkKit';
-import { ApiClient, readField } from '../common/ApiClient';
+import { ApiClient, jsonEscape, parseObject, readField, readObject } from '../common/ApiClient';
 
 @Entry
 @Component
@@ -12,6 +12,7 @@ struct LoginPage {
   @State role: string = 'student';
   @State registerMode: boolean = false;
   @State apiBase: string = 'http://127.0.0.1:8000';
+  @State apiInput: string = '';
   @State hint: string = '第一次使用请先确认下面的服务地址，再登录。真机请改成电脑的局域网地址。';
   @State busy: boolean = false;
   private client: ApiClient | null = null;
@@ -26,7 +27,7 @@ struct LoginPage {
     await this.client.load();
     this.apiBase = this.client.base;
     if (this.client.token.length > 0) {
-      router.replaceUrl({ url: 'pages/TodayPage' });
+      router.replaceUrl({ url: 'pages/Index' });
     }
   }
 
@@ -34,8 +35,9 @@ struct LoginPage {
     if (!this.client) {
       return;
     }
-    await this.client.saveBase(this.apiBase);
+    await this.client.saveBase(this.apiInput.trim().length > 0 ? this.apiInput : this.apiBase);
     this.apiBase = this.client.base;
+    this.apiInput = '';
     this.hint = '已保存服务地址';
   }
 
@@ -52,26 +54,23 @@ struct LoginPage {
     this.hint = '';
     try {
       const path = this.registerMode ? '/auth/register' : '/auth/login';
-      const payload: Record<string, string> = {
-        username: this.username.trim(),
-        password: this.password
-      };
+      let payload = '{"username":"' + jsonEscape(this.username.trim()) + '","password":"' + jsonEscape(this.password) + '"}';
       if (this.registerMode) {
-        payload['nickname'] = this.nickname.trim().length > 0 ? this.nickname.trim() : this.username.trim();
-        payload['role'] = this.role;
+        const nick = this.nickname.trim().length > 0 ? this.nickname.trim() : this.username.trim();
+        payload = '{"username":"' + jsonEscape(this.username.trim()) + '","password":"' + jsonEscape(this.password) + '","nickname":"' + jsonEscape(nick) + '","role":"' + jsonEscape(this.role) + '"}';
       }
-      const text = await this.client.request(http.RequestMethod.POST, path, JSON.stringify(payload));
-      const data = JSON.parse(text) as ESObject;
+      const text = await this.client.request(http.RequestMethod.POST, path, payload);
+      const data = parseObject(text);
       const token = readField(data, 'access_token');
-      const user = data['user'] as ESObject;
-      const name = readField(user, 'nickname');
+      const user = readObject(data, 'user');
+      const name = user ? readField(user, 'nickname') : '';
       if (token.length === 0) {
         this.hint = '登录没有返回凭证';
         return;
       }
       await this.client.saveToken(token, name);
       promptAction.showToast({ message: this.registerMode ? '注册成功' : '欢迎回来' });
-      router.replaceUrl({ url: 'pages/TodayPage' });
+      router.replaceUrl({ url: 'pages/Index' });
     } catch (err) {
       this.hint = (err as Error).message;
     } finally {
@@ -93,11 +92,11 @@ struct LoginPage {
       Text('服务地址')
         .fontSize(13)
         .fontColor('#5C564C')
-      TextInput({ text: this.apiBase, placeholder: 'http://127.0.0.1:8000' })
+      TextInput({ text: this.apiInput, placeholder: this.apiBase })
         .width('100%')
         .margin({ top: 6, bottom: 16 })
         .onChange((value: string) => {
-          this.apiBase = value;
+          this.apiInput = value;
         })
 
       TextInput({ text: this.username, placeholder: '用户名' })

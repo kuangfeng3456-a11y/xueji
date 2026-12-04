@@ -1,23 +1,26 @@
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
+from ..cache import cache
 from ..database import get_db
 from ..deps import get_current_user, get_user_goal
-from ..models import Goal, KnowledgePoint, Mastery, Material, QuizAttempt, Task, User
+from ..models import Goal, KnowledgePoint, Mastery, Material, Task, User
 from ..schemas import (
     GoalCreate,
     GoalOut,
     KnowledgePointCreate,
     KnowledgePointOut,
     MaterialOut,
+    MaterialPreviewOut,
     MaterialTextIn,
 )
+from ..services.account_purge import purge_goal
 from ..services.mastery_service import ensure_mastery
 from ..services.knowledge import persist_points
-from ..services.materials import extract_knowledge_points, extract_text
+from ..services.materials import extract_knowledge_points, extract_llm_points, extract_text
 from ..services.rag import index_material
 from ..services.safety_events import record_safety_event
 from ..services.validator import scan_text
@@ -27,19 +30,37 @@ router = APIRouter(prefix="/goals", tags=["目标与资料"])
 
 
 def build_goal_out(db: Session, user_id: int, goal: Goal) -> GoalOut:
-    points = db.scalars(select(KnowledgePoint).where(KnowledgePoint.goal_id == goal.id)).all()
-    point_ids = [point.id for point in points]
-    mastery_rows = (
-        db.scalars(
-            select(Mastery).where(Mastery.user_id == user_id, Mastery.kp_id.in_(point_ids))
-        ).all()
-        if point_ids
-        else []
+    # 用聚合查询，避免把全部任务/知识点拉回本机（公网 RDS 往返很贵）。
+    knowledge_count = (
+        db.scalar(
+            select(func.count()).select_from(KnowledgePoint).where(KnowledgePoint.goal_id == goal.id)
+        )
+        or 0
     )
-    avg_mastery = round(sum(row.value for row in mastery_rows) / len(mastery_rows), 3) if mastery_rows else 0.0
-    tasks = db.scalars(select(Task).where(Task.user_id == user_id, Task.goal_id == goal.id)).all()
-    done = sum(1 for task in tasks if task.status == "done")
-    rate = round(done / len(tasks), 3) if tasks else 0.0
+    avg_mastery = (
+        db.scalar(
+            select(func.avg(Mastery.value))
+            .select_from(Mastery)
+            .join(KnowledgePoint, KnowledgePoint.id == Mastery.kp_id)
+            .where(Mastery.user_id == user_id, KnowledgePoint.goal_id == goal.id)
+        )
+        or 0.0
+    )
+    total_tasks = (
+        db.scalar(
+            select(func.count()).select_from(Task).where(Task.user_id == user_id, Task.goal_id == goal.id)
+        )
+        or 0
+    )
+    done_tasks = (
+        db.scalar(
+            select(func.count())
+            .select_from(Task)
+            .where(Task.user_id == user_id, Task.goal_id == goal.id, Task.status == "done")
+        )
+        or 0
+    )
+    rate = round(done_tasks / total_tasks, 3) if total_tasks else 0.0
     return GoalOut(
         id=goal.id,
         exam_name=goal.exam_name,
@@ -50,18 +71,86 @@ def build_goal_out(db: Session, user_id: int, goal: Goal) -> GoalOut:
         camera_required=bool(goal.camera_required),
         created_at=goal.created_at,
         days_left=days_left(goal.exam_date),
-        knowledge_count=len(points),
-        avg_mastery=avg_mastery,
+        knowledge_count=int(knowledge_count),
+        avg_mastery=round(float(avg_mastery), 3),
         completed_rate=rate,
     )
+
+
+def _forget_goals(user_id: int) -> None:
+    """目标变更后丢掉华为云 DCS 里的列表缓存。"""
+    cache.delete(f"goals:list:{user_id}")
 
 
 @router.get("", response_model=List[GoalOut])
 def list_goals(
     db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ) -> List[GoalOut]:
+    """进页目标列表。命中华为云 DCS 时不再打公网 RDS。"""
+    cached = cache.get_json(f"goals:list:{user.id}")
+    if isinstance(cached, list) and cached:
+        try:
+            return [GoalOut.model_validate(item) for item in cached]
+        except Exception:
+            pass
     goals = db.scalars(select(Goal).where(Goal.user_id == user.id).order_by(Goal.created_at.desc())).all()
-    return [build_goal_out(db, user.id, goal) for goal in goals]
+    if not goals:
+        return []
+    goal_ids = [goal.id for goal in goals]
+    kp_rows = db.execute(
+        select(KnowledgePoint.goal_id, func.count())
+        .where(KnowledgePoint.goal_id.in_(goal_ids))
+        .group_by(KnowledgePoint.goal_id)
+    ).all()
+    kp_map = {int(goal_id): int(count) for goal_id, count in kp_rows}
+    mastery_rows = db.execute(
+        select(KnowledgePoint.goal_id, func.avg(Mastery.value))
+        .select_from(Mastery)
+        .join(KnowledgePoint, KnowledgePoint.id == Mastery.kp_id)
+        .where(Mastery.user_id == user.id, KnowledgePoint.goal_id.in_(goal_ids))
+        .group_by(KnowledgePoint.goal_id)
+    ).all()
+    mastery_map = {
+        int(goal_id): round(float(avg_val), 3)
+        for goal_id, avg_val in mastery_rows
+        if avg_val is not None
+    }
+    task_rows = db.execute(
+        select(
+            Task.goal_id,
+            func.count(Task.id),
+            func.coalesce(func.sum(case((Task.status == "done", 1), else_=0)), 0),
+        )
+        .where(Task.user_id == user.id, Task.goal_id.in_(goal_ids))
+        .group_by(Task.goal_id)
+    ).all()
+    rate_map = {
+        int(goal_id): round(int(done or 0) / int(total), 3) if total else 0.0
+        for goal_id, total, done in task_rows
+    }
+    result = [
+        GoalOut(
+            id=goal.id,
+            exam_name=goal.exam_name,
+            exam_date=goal.exam_date,
+            daily_minutes=goal.daily_minutes,
+            force_mode=bool(goal.force_mode),
+            min_daily_minutes=goal.min_daily_minutes,
+            camera_required=bool(goal.camera_required),
+            created_at=goal.created_at,
+            days_left=days_left(goal.exam_date),
+            knowledge_count=kp_map.get(goal.id, 0),
+            avg_mastery=mastery_map.get(goal.id, 0.0),
+            completed_rate=rate_map.get(goal.id, 0.0),
+        )
+        for goal in goals
+    ]
+    cache.set_json(
+        f"goals:list:{user.id}",
+        [item.model_dump(mode="json") for item in result],
+        ttl=60,
+    )
+    return result
 
 
 @router.get("/{goal_id}", response_model=GoalOut)
@@ -90,6 +179,7 @@ def create_goal(
     db.add(goal)
     db.commit()
     db.refresh(goal)
+    _forget_goals(user.id)
     return build_goal_out(db, user.id, goal)
 
 
@@ -109,6 +199,7 @@ def update_goal(
     goal.camera_required = payload.camera_required
     db.commit()
     db.refresh(goal)
+    _forget_goals(user.id)
     return build_goal_out(db, user.id, goal)
 
 
@@ -117,12 +208,9 @@ def delete_goal(
     goal_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ) -> None:
     goal = get_user_goal(goal_id, user, db)
-    db.query(QuizAttempt).filter(
-        QuizAttempt.user_id == user.id,
-        QuizAttempt.goal_id == goal.id,
-    ).delete(synchronize_session=False)
-    db.delete(goal)
+    purge_goal(db, goal.id)
     db.commit()
+    _forget_goals(user.id)
 
 
 @router.get("/{goal_id}/knowledge-points", response_model=List[KnowledgePointOut])
@@ -209,6 +297,27 @@ def delete_knowledge_point(
     db.commit()
 
 
+@router.post("/{goal_id}/materials/preview", response_model=MaterialPreviewOut)
+async def preview_material_text(
+    goal_id: int,
+    payload: MaterialTextIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> MaterialPreviewOut:
+    """大模型抽取，不落库。供浏览器解析与模型解析并行。"""
+    get_user_goal(goal_id, user, db)
+    issues = scan_text(payload.content)
+    if issues:
+        record_safety_event(db, user.id, "injection", "high", "material_rejected")
+        db.commit()
+        raise HTTPException(
+            status_code=400,
+            detail="资料包含疑似注入指令，已拒绝导入：" + issues[0]["message"],
+        )
+    points, engine = await extract_llm_points(payload.content)
+    return MaterialPreviewOut(points=points, engine=engine)
+
+
 @router.post("/{goal_id}/materials/text", response_model=List[KnowledgePointOut], status_code=201)
 async def import_material_text(
     goal_id: int,
@@ -226,13 +335,21 @@ async def import_material_text(
             status_code=400,
             detail="资料包含疑似注入指令，已拒绝导入：" + issues[0]["message"],
         )
-    points, engine = await extract_knowledge_points(payload.content)
+    precomputed = None
+    if payload.points:
+        precomputed = [item.model_dump() for item in payload.points]
+    points, engine = await extract_knowledge_points(
+        payload.content,
+        precomputed=precomputed,
+        prefer_fast=bool(payload.prefer_fast),
+    )
     if not points:
         raise HTTPException(
             status_code=400,
             detail=(
-                "未能从资料中抽取到知识点。AI 解析需要联网（请检查网络后重试）；"
-                "也可以粘贴带层级的大纲内容（# 一级标题、- 子项），走本地规则解析，无需联网。"
+                "未能从资料中抽取到知识点。"
+                "可粘贴带层级的大纲（# 一级标题、- 子项），"
+                "或直接输入「高等数学」「四级」等学科名以匹配内置知识点树。"
             ),
         )
     material = Material(
@@ -276,7 +393,7 @@ async def import_material_file(
             status_code=400,
             detail="资料包含疑似注入指令，已拒绝导入：" + issues[0]["message"],
         )
-    points, _ = await extract_knowledge_points(text)
+    points, _ = await extract_knowledge_points(text, prefer_fast=True)
     if not points:
         raise HTTPException(status_code=400, detail="未能从文件中抽取到知识点")
     db.add(

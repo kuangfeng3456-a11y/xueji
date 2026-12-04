@@ -13,6 +13,7 @@ from ..database import get_db
 from ..deps import get_current_user, get_user_goal
 from ..models import FocusSession, Goal, Task, User, Violation
 from ..services.learning_events import record_event
+from ..services import vision
 from ..schemas import (
     FocusAbortIn,
     FocusFinishIn,
@@ -245,6 +246,139 @@ def record_presence(
     return {
         "recorded": True,
         "present": payload.present,
+        "leaves": session.leaves,
+        "snapshots": session.snapshots,
+        "aborted": session.status != "active",
+    }
+
+
+@router.get("/focus/vision/status")
+def vision_status(user: User = Depends(get_current_user)) -> dict:
+    """YOLO 视觉复核能力探测（不跑推理，前端据此决定是否启用摄像头语义判断）。"""
+    capability = vision.detector.capability()
+    return {**capability, "available": capability.get("status") == vision.OK}
+
+
+@router.post("/focus/vision/preview")
+async def vision_preview(
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """开摄像头后、正式专注前的 YOLO 试检测：只返回在场结果，不记违约。"""
+    data = await file.read()
+    if len(data) > settings.MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=400, detail="图片超过 5MB")
+    suffix = Path(file.filename or "").suffix.lower() or ".jpg"
+    if suffix not in (".jpg", ".jpeg", ".png", ".webp"):
+        raise HTTPException(status_code=400, detail="仅支持 jpg / png / webp")
+    result = vision.detector.inspect_presence(data)
+    if result.get("status") != vision.OK or result.get("present") is None:
+        return {
+            "available": False,
+            "present": None,
+            "note": result.get("note") or result.get("detail") or "YOLO 暂不可用",
+            "status": result.get("status"),
+        }
+    present = bool(result.get("present"))
+    persons = result.get("persons", 0)
+    distractions = result.get("distractions", [])
+    note = result.get("note") or (
+        f"试检测：在场 · 检测到 {persons} 人" if present else "试检测：未检测到人"
+    )
+    return {
+        "available": True,
+        "present": present,
+        "persons": persons,
+        "distractions": distractions,
+        "note": note,
+    }
+
+
+@router.post("/focus/{session_id}/vision")
+async def vision_presence(
+    session_id: int,
+    file: UploadFile = File(...),
+    record: bool = Query(default=True),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """摄像头抽帧 → YOLO 在场判断（语义判据，替代端侧亮度/帧差启发式）。
+
+    检测不可用时 ``available`` 为 False 且不累加见证数，前端回退端侧判断；
+    ``record=True`` 时每次判为离座累加 ``leaves``，达到 ``MAX_LEAVES`` 自动中止。
+    """
+    session = _get_session(db, session_id, user)
+    if session.status != "active":
+        return {
+            "available": True,
+            "recorded": False,
+            "present": None,
+            "leaves": session.leaves,
+            "snapshots": session.snapshots,
+            "aborted": True,
+            "reason": "专注已结束",
+        }
+    data = await file.read()
+    if len(data) > settings.MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=400, detail="图片超过 5MB")
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in (".jpg", ".jpeg", ".png", ".webp"):
+        raise HTTPException(status_code=400, detail="仅支持 jpg / png / webp")
+    signatures = {
+        ".jpg": (b"\xff\xd8\xff",),
+        ".jpeg": (b"\xff\xd8\xff",),
+        ".png": (b"\x89PNG\r\n\x1a\n",),
+        ".webp": (b"RIFF",),
+    }
+    if not any(data.startswith(signature) for signature in signatures[suffix]):
+        raise HTTPException(status_code=400, detail="图片内容与扩展名不匹配")
+
+    result = vision.detector.inspect_presence(data)
+    if result.get("status") != vision.OK or result.get("present") is None:
+        return {
+            "available": False,
+            "recorded": False,
+            "present": None,
+            "leaves": session.leaves,
+            "snapshots": session.snapshots,
+            "aborted": False,
+            "status": result.get("status"),
+            "note": result.get("note") or result.get("detail") or "",
+        }
+
+    present = bool(result.get("present"))
+    if record:
+        session.snapshots = int(session.snapshots or 0) + 1
+        if not present:
+            session.leaves = int(session.leaves or 0) + 1
+            if session.leaves >= MAX_LEAVES:
+                session.status = "aborted"
+                session.ended_at = datetime.utcnow()
+                session.note = f"视觉复核判定离开 {session.leaves} 次，自动中止"[:255]
+                _record_violation(db, user.id, session.goal_id, "vision_leave", session.note)
+        session.note = str(result.get("note") or "")[:255]
+        record_event(
+            db,
+            user.id,
+            session.goal_id,
+            "focus_vision",
+            payload={
+                "present": present,
+                "persons": result.get("persons", 0),
+                "distractions": [item.get("label") for item in result.get("distractions", [])],
+                "session_id": session.id,
+            },
+        )
+        db.commit()
+        db.refresh(session)
+
+    return {
+        "available": True,
+        "recorded": bool(record),
+        "present": present,
+        "persons": result.get("persons", 0),
+        "distractions": result.get("distractions", []),
+        "note": result.get("note", ""),
         "leaves": session.leaves,
         "snapshots": session.snapshots,
         "aborted": session.status != "active",

@@ -72,11 +72,11 @@ function openDetail(item) {
   const payloadStr = JSON.stringify(item.payload, null, 2)
   detail.value = {
     title: kindLabel[item.kind] || item.kind,
-    subtitle: item.subject + ' · ' + (item.engine === 'llm' ? 'DeepSeek' : '规则引擎'),
+    subtitle: item.subject + ' · ' + (item.engine === 'llm' ? '智能' : '规则'),
     rows: [
       { label: '类型', value: kindLabel[item.kind] || item.kind },
       { label: '主题', value: item.subject },
-      { label: '引擎', value: item.engine === 'llm' ? 'DeepSeek 大模型' : '规则引擎' },
+      { label: '方式', value: item.engine === 'llm' ? '智能模型' : '规则' },
       { label: '输出', value: item.output },
       { label: '时间', value: item.created_at ? item.created_at.slice(0, 16).replace('T', ' ') : '—' },
       { label: '输入数据', value: payloadStr.length > 200 ? payloadStr.slice(0, 200) + '...' : payloadStr }
@@ -95,11 +95,8 @@ onMounted(() => {})
 
   <div v-else class="stack">
     <div class="hero">
-      <h1>学习证据链</h1>
-      <p>
-        每个 AI 判断都必须能追溯依据。这里按时间记录探针出题、错题回放、评审团意见、内容时效扫描、
-        认知负荷调节与风险救援的输入数据、规则与输出，现场可以逐条展开核对。
-      </p>
+      <h1>证据链</h1>
+      <p>每次判断的输入、规则与输出，可逐条核对。</p>
       <div class="hero-meta">
         <div class="hero-meta-item">
           <strong>{{ items.length }}</strong>
@@ -147,7 +144,7 @@ onMounted(() => {})
               <span class="small muted" style="margin-left: 8px">{{ item.subject }}</span>
             </div>
             <span class="tag" :class="item.engine === 'llm' ? 'tag-practice' : 'tag-study'">
-              {{ item.engine === 'llm' ? 'DeepSeek' : '规则' }}
+              {{ item.engine === 'llm' ? '智能' : '规则' }}
             </span>
           </div>
           <div class="small" style="margin-top: 6px">{{ item.output }}</div>
@@ -187,14 +184,6 @@ onMounted(() => {})
         <div v-if="eventStats && eventStats.by_type.length" class="small muted">
           {{ eventStats.by_type.map((t) => t.label + ' ' + t.count).join(' · ') }}
         </div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-title">为什么需要证据链</div>
-      <div class="small muted" style="margin-top: 10px; line-height: 1.9">
-        大模型会犯错，教育产品不能只给结论。证据链把每次判断的数据快照、规则与模型来源保留下来，
-        用户可以追问「你为什么这样判断」，也可以据此修正数据或反馈错误。
       </div>
     </div>
 

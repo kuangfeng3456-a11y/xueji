@@ -27,6 +27,7 @@ from .api import (
     cloud_services,
     commitment,
     vocab,
+    practice,
     teaching,
     exam_prep,
     media_proxy,
@@ -259,49 +260,63 @@ app.add_middleware(
 )
 
 
-@app.middleware("http")
-async def cache_control(request: Request, call_next):
-    """仅对带内容哈希的打包文件长缓存；app.js / style.css / HTML 禁止缓存。"""
-    import re
+class AccessLogMiddleware:
+    """纯 ASGI 访问日志和缓存头。不用 BaseHTTPMiddleware，避免页面请求被记成「没有响应」。"""
 
-    response = await call_next(request)
-    path = request.url.path
-    suffix = path.rsplit("/", 1)[-1]
-    # app-xxxxx.js / GoalSetup-xxxxx.js / style-xxxxx.css 才长缓存；入口 HTML 禁止缓存
-    hashed_asset = bool(re.search(r"-[A-Za-z0-9_]{6,}\.(js|css)$", suffix))
-    if hashed_asset:
-        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-    elif path.startswith("/api"):
-        response.headers.setdefault("Cache-Control", "no-store")
-    else:
-        response.headers["Cache-Control"] = "no-store"
-    return response
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        started = time.perf_counter()
+        request_id = ""
+        for key, value in scope.get("headers") or []:
+            if key.lower() == b"x-request-id" and value:
+                request_id = value.decode("latin1")
+                break
+        if not request_id:
+            request_id = uuid.uuid4().hex[:12]
+        path = scope.get("path") or ""
+        method = scope.get("method") or ""
+        scope.setdefault("state", {})["request_id"] = request_id
+        status = {"code": 500}
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                status["code"] = message["status"]
+                headers = list(message.get("headers") or [])
+                suffix = path.rsplit("/", 1)[-1]
+                hashed_asset = bool(re.search(r"-[A-Za-z0-9_]{6,}\.(js|css)$", suffix))
+                if hashed_asset:
+                    cache_value = b"public, max-age=31536000, immutable"
+                else:
+                    cache_value = b"no-store"
+                headers.append((b"cache-control", cache_value))
+                headers.append((b"x-request-id", request_id.encode("latin1")))
+                headers.append((b"x-trace-id", request_id.encode("latin1")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        except Exception:
+            logger.exception("请求异常 %s %s request_id=%s", method, path, request_id)
+            raise
+        finally:
+            latency = round((time.perf_counter() - started) * 1000, 1)
+            logger.info(
+                "%s %s -> %s %sms trace_id=%s",
+                method,
+                path,
+                status["code"],
+                latency,
+                request_id,
+            )
 
 
-@app.middleware("http")
-async def access_log(request: Request, call_next):
-    started = time.perf_counter()
-    request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
-    request.state.request_id = request_id
-    try:
-        response = await call_next(request)
-    except Exception:
-        logger.exception(
-            "请求异常 %s %s request_id=%s", request.method, request.url.path, request_id
-        )
-        raise
-    response.headers["X-Request-ID"] = request_id
-    response.headers["X-Trace-Id"] = request_id
-    latency = round((time.perf_counter() - started) * 1000, 1)
-    logger.info(
-        "%s %s -> %s %sms trace_id=%s",
-        request.method,
-        request.url.path,
-        response.status_code,
-        latency,
-        request_id,
-    )
-    return response
+app.add_middleware(AccessLogMiddleware)
 
 
 def _request_id(request: Request) -> str:
@@ -367,6 +382,7 @@ for module in (
     risk_forecast,
     cloud_services,
     vocab,
+    practice,
     teaching,
     exam_prep,
     media_proxy,

@@ -21,7 +21,7 @@ PACKAGES = [
         "name": "大学英语四级包",
         "subject": "英语",
         "description": "听力、阅读、写作、翻译、词汇、语法六大模块，适合 CET-4 / 六级起步。",
-        "tags": ["四六级", "大学英语", "词汇"],
+        "tags": ["四六级", "大学英语", "词汇", "星火英语", "星火四级"],
         "points": [
             {"name": "听力", "parent": None, "weight": 1.8},
             _leaf("短对话", "听力", 1.4),
@@ -302,41 +302,36 @@ PACKAGES = [
 ]
 
 
-def ensure_packages(db: Session) -> None:
-    """把内置包同步到数据库，重复启动不会产生重复记录。"""
+def ensure_packages(db: Session) -> bool:
+    """把缺失的内置包补进数据库；已存在的包不反复改写，避免每次打开市场都写华为云 RDS。"""
     existing = {row.slug: row for row in db.scalars(select(SkillPackage)).all()}
+    changed = False
     for package in PACKAGES:
+        if package["slug"] in existing:
+            continue
         config = json.dumps({"points": package["points"]}, ensure_ascii=False)
-        row = existing.get(package["slug"])
-        if row is None:
-            db.add(
-                SkillPackage(
-                    slug=package["slug"],
-                    name=package["name"],
-                    subject=package["subject"],
-                    description=package["description"],
-                    tags=",".join(package["tags"]),
-                    config=config,
-                    official=True,
-                    status="approved",
-                    shared=True,
-                )
+        db.add(
+            SkillPackage(
+                slug=package["slug"],
+                name=package["name"],
+                subject=package["subject"],
+                description=package["description"],
+                tags=",".join(package["tags"]),
+                config=config,
+                official=True,
+                status="approved",
+                shared=True,
             )
-        else:
-            row.name = package["name"]
-            row.subject = package["subject"]
-            row.description = package["description"]
-            row.tags = ",".join(package["tags"])
-            row.config = config
-            row.official = True
-            row.status = "approved"
-            row.shared = True
-    db.flush()
+        )
+        changed = True
+    if changed:
+        db.flush()
+    return changed
 
 
 def package_views(db: Session, goal: Optional[Goal]) -> List[dict]:
-    ensure_packages(db)
-    db.commit()
+    if ensure_packages(db):
+        db.commit()
     rows = db.scalars(select(SkillPackage).order_by(SkillPackage.id.asc())).all()
 
     point_map = {}
@@ -394,7 +389,7 @@ def package_views(db: Session, goal: Optional[Goal]) -> List[dict]:
                 "name": row.name,
                 "subject": row.subject,
                 "description": row.description,
-                "tags": [tag for tag in row.tags.split(",") if tag],
+                "tags": [tag for tag in (row.tags or "").split(",") if tag],
                 "official": bool(row.official),
                 "status": status,
                 "shared": bool(row.shared),

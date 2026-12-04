@@ -25,6 +25,8 @@ from ..models import (
     User,
 )
 from .mastery_service import ensure_mastery
+from .practice import DEFAULT_DAILY_TARGET, daily_progress
+from .practice_coach import attach_trail, today_trail
 from .skill_packages import ensure_packages
 from .social import class_members
 
@@ -177,15 +179,28 @@ def _fit_today(db: Session, user_id: int, goal: Goal, kept: Task, today: date) -
         used -= victim.duration_min
 
 
+def _mastery_map_for_goal(db: Session, user_id: int, goal_id: int) -> tuple:
+    """一次拉齐知识点与掌握度，避免公网 RDS 上逐条查询。"""
+    points = db.scalars(select(KnowledgePoint).where(KnowledgePoint.goal_id == goal_id)).all()
+    if not points:
+        return [], {}
+    mastery_rows = db.scalars(
+        select(Mastery).where(
+            Mastery.user_id == user_id,
+            Mastery.kp_id.in_([point.id for point in points]),
+        )
+    ).all()
+    return points, {row.kp_id: row.value for row in mastery_rows}
+
+
 def _weakest_point(db: Session, user: User, goal: Goal) -> Optional[KnowledgePoint]:
-    points = db.scalars(select(KnowledgePoint).where(KnowledgePoint.goal_id == goal.id)).all()
+    points, mastery_map = _mastery_map_for_goal(db, user.id, goal.id)
     if not points:
         return None
     best = None
     best_value = 2.0
     for point in points:
-        record = db.scalar(select(Mastery).where(Mastery.user_id == user.id, Mastery.kp_id == point.id))
-        value = record.value if record else 0.0
+        value = mastery_map.get(point.id, 0.0)
         if value < best_value:
             best = point
             best_value = value
@@ -197,12 +212,21 @@ def _weakest_name(db: Session, user: User, goal: Goal) -> str:
     return point.name if point else ""
 
 
-def _weak_names(db: Session, user: User, goal: Goal) -> List[str]:
-    points = db.scalars(select(KnowledgePoint).where(KnowledgePoint.goal_id == goal.id)).all()
+def _weak_names(
+    db: Session,
+    user: User,
+    goal: Goal,
+    *,
+    points: Optional[List[KnowledgePoint]] = None,
+    mastery_map: Optional[dict] = None,
+) -> List[str]:
+    if points is None or mastery_map is None:
+        points, mastery_map = _mastery_map_for_goal(db, user.id, goal.id)
+    if not points:
+        return []
     ranked = []
     for point in points:
-        record = db.scalar(select(Mastery).where(Mastery.user_id == user.id, Mastery.kp_id == point.id))
-        value = record.value if record else 0.0
+        value = mastery_map.get(point.id, 0.0)
         if value < 0.5:
             ranked.append((value, point.name))
     ranked.sort()
@@ -235,16 +259,22 @@ def ensure_assignment_tasks(db: Session, user: User, goal: Goal, today: date) ->
     if not class_ids:
         return
     rows = db.scalars(select(ClassAssignment).where(ClassAssignment.class_id.in_(class_ids))).all()
-    for row in rows:
-        source = f"assignment:{row.id}"
-        existing = db.scalar(
-            select(Task).where(
+    if not rows:
+        return
+    sources = [f"assignment:{row.id}" for row in rows]
+    existing = set(
+        db.scalars(
+            select(Task.source).where(
                 Task.user_id == user.id,
                 Task.goal_id == goal.id,
-                Task.source == source,
+                Task.source.in_(sources),
             )
-        )
-        if existing:
+        ).all()
+    )
+    created = False
+    for row in rows:
+        source = f"assignment:{row.id}"
+        if source in existing:
             continue
         db.add(
             Task(
@@ -260,10 +290,19 @@ def ensure_assignment_tasks(db: Session, user: User, goal: Goal, today: date) ->
                 source=source,
             )
         )
-    db.commit()
+        created = True
+    if created:
+        db.commit()
 
 
-def loop_status(db: Session, user: User, goal: Optional[Goal], today: Optional[date] = None) -> dict:
+def loop_status(
+    db: Session,
+    user: User,
+    goal: Optional[Goal],
+    today: Optional[date] = None,
+    *,
+    ensure_assignments: bool = True,
+) -> dict:
     today = today or date.today()
     if goal is None:
         return {
@@ -276,9 +315,31 @@ def loop_status(db: Session, user: User, goal: Optional[Goal], today: Optional[d
                 "next_practice": "先设定考试目标，再开始今天的学习。",
             },
             "assignments": student_assignments(db, user),
+            "practice_today": {
+                "completed": 0,
+                "target": DEFAULT_DAILY_TARGET,
+                "remaining": DEFAULT_DAILY_TARGET,
+                "missed": 0,
+                "starred": 0,
+                "due": 0,
+                "day": today.isoformat(),
+                "trail_reason": "",
+                "coach_line": "",
+                "focus_minutes": 0,
+                "lesson_count": 0,
+                "quiz_wrong": 0,
+                "trail_empty": True,
+                "teachback_passed": 0,
+                "teachback_pending": 0,
+                "teachback_contrast": 0,
+                "teachback_skipped": 0,
+                "teachback_line": "",
+            },
         }
     start = datetime.combine(today, datetime.min.time())
     end = start + timedelta(days=1)
+    if ensure_assignments:
+        ensure_assignment_tasks(db, user, goal, today)
     tasks = db.scalars(
         select(Task).where(Task.user_id == user.id, Task.goal_id == goal.id, Task.day == today, Task.status != "skipped")
     ).all()
@@ -286,38 +347,39 @@ def loop_status(db: Session, user: User, goal: Optional[Goal], today: Optional[d
         task.status == "done" and task.type not in ("practice", "quiz", "review", "speech")
         for task in tasks
     )
+    # 四类「今日是否做过」合并成尽量少的往返，公网 RDS 每多一次查询大约多 80ms
     quiz_done = (
         db.scalar(
-            select(func.count(QuizAttempt.id)).where(
+            select(QuizAttempt.id).where(
                 QuizAttempt.user_id == user.id,
                 QuizAttempt.goal_id == goal.id,
                 QuizAttempt.created_at >= start,
                 QuizAttempt.created_at < end,
-            )
+            ).limit(1)
         )
-        or 0
-    ) > 0
-    voice_done = False
-    session_ids = db.scalars(select(CoachSession.id).where(CoachSession.user_id == user.id)).all()
-    if session_ids:
-        voice_done = (
-            db.scalar(
-                select(func.count(CoachMessage.id)).where(
-                    CoachMessage.session_id.in_(session_ids),
-                    CoachMessage.role == "user",
-                    CoachMessage.created_at >= start,
-                    CoachMessage.created_at < end,
-                )
+        is not None
+    )
+    voice_done = (
+        db.scalar(
+            select(CoachMessage.id)
+            .join(CoachSession, CoachMessage.session_id == CoachSession.id)
+            .where(
+                CoachSession.user_id == user.id,
+                CoachMessage.role == "user",
+                CoachMessage.created_at >= start,
+                CoachMessage.created_at < end,
             )
-            or 0
-        ) > 0
+            .limit(1)
+        )
+        is not None
+    )
     review_done = (
         db.scalar(
             select(DailyReview.id).where(
                 DailyReview.user_id == user.id,
                 DailyReview.goal_id == goal.id,
                 DailyReview.day == today,
-            )
+            ).limit(1)
         )
         is not None
         or db.scalar(
@@ -326,43 +388,65 @@ def loop_status(db: Session, user: User, goal: Optional[Goal], today: Optional[d
                 Report.goal_id == goal.id,
                 Report.created_at >= start,
                 Report.created_at < end,
-            )
+            ).limit(1)
         )
         is not None
     )
-    ensure_assignment_tasks(db, user, goal, today)
-    tasks = db.scalars(
-        select(Task).where(Task.user_id == user.id, Task.goal_id == goal.id, Task.day == today, Task.status != "skipped")
-    ).all()
     steps = [
         {"key": "lesson", "label": "看课", "done": lesson_done, "hint": "先完成今天安排里的学习任务"},
         {"key": "quiz", "label": "随堂测", "done": quiz_done, "hint": "对着刚才的知识点做一组题"},
         {"key": "voice", "label": "口语与追问", "done": voice_done, "hint": "跟读后向教练复述，或追问错在哪里"},
         {"key": "review", "label": "复盘", "done": review_done, "hint": "记下今天的难点和下一步"},
     ]
-    focus = _focus_task(db, user, goal, today)
+    focus = next(
+        (
+            task
+            for task in sorted(
+                (item for item in tasks if item.status == "pending" and item.type == "remedial"),
+                key=lambda item: item.priority,
+                reverse=True,
+            )
+        ),
+        None,
+    )
     pending = next((step for step in steps if not step["done"]), None)
+    points, mastery_map = _mastery_map_for_goal(db, user.id, goal.id)
+    still_weak = _weak_names(db, user, goal, points=points, mastery_map=mastery_map)
     if focus:
         next_step = f"先完成「{focus.title}」。这是根据当前弱项排进今天的。"
     elif pending:
-        weak_name = _weakest_name(db, user, goal)
+        weak_name = ""
+        if points:
+            ranked = sorted(
+                ((mastery_map.get(point.id, 0.0), point.name) for point in points),
+                key=lambda item: item[0],
+            )
+            if ranked and ranked[0][0] < 0.7:
+                weak_name = ranked[0][1]
         next_step = pending["hint"] + (f"当前最需要练的是「{weak_name}」。" if weak_name else "")
     else:
         next_step = "今天的四步都已留下记录。"
     practiced = [task.title for task in tasks if task.status == "done"][:5]
-    still_weak = _weak_names(db, user, goal)
-    week = []
-    for offset in range(6, -1, -1):
-        day = today - timedelta(days=offset)
-        done = db.scalar(
-            select(func.count(Task.id)).where(
-                Task.user_id == user.id,
-                Task.goal_id == goal.id,
-                Task.day == day,
-                Task.status == "done",
-            )
-        ) or 0
-        week.append({"day": day, "done": int(done)})
+    week_start = today - timedelta(days=6)
+    week_rows = db.execute(
+        select(Task.day, func.count(Task.id))
+        .where(
+            Task.user_id == user.id,
+            Task.goal_id == goal.id,
+            Task.day >= week_start,
+            Task.day <= today,
+            Task.status == "done",
+        )
+        .group_by(Task.day)
+    ).all()
+    week_map = {day: int(count) for day, count in week_rows}
+    week = [{"day": today - timedelta(days=offset), "done": week_map.get(today - timedelta(days=offset), 0)} for offset in range(6, -1, -1)]
+    from .practice_teach import attach_teachback, teachback_progress
+
+    progress = attach_trail(daily_progress(db, user.id, goal.id, today), today_trail(db, user, goal, today))
+    progress = attach_teachback(progress, teachback_progress(db, user.id, goal.id, today))
+    if progress["completed"] < progress["target"] and "独立练习" not in next_step:
+        next_step = next_step + f"今日独立练习 {progress['completed']}/{progress['target']} 项。"
     return {
         "loop_steps": steps,
         "week_activity": week,
@@ -373,6 +457,7 @@ def loop_status(db: Session, user: User, goal: Optional[Goal], today: Optional[d
             "next_practice": next_step,
         },
         "assignments": student_assignments(db, user),
+        "practice_today": progress,
     }
 
 
@@ -418,11 +503,19 @@ def student_assignments(db: Session, user: User) -> List[dict]:
         return []
     rows = db.scalars(
         select(ClassAssignment).where(ClassAssignment.class_id.in_(class_ids)).order_by(ClassAssignment.id.desc())
-    ).all()
+    ).all()[:5]
+    if not rows:
+        return []
+    slugs = [row.package_slug for row in rows if row.package_slug]
+    packages = {}
+    if slugs:
+        packages = {
+            pkg.slug: pkg.name
+            for pkg in db.scalars(select(SkillPackage).where(SkillPackage.slug.in_(slugs))).all()
+        }
     briefs = []
-    for row in rows[:5]:
-        package = db.scalar(select(SkillPackage).where(SkillPackage.slug == row.package_slug))
-        name = package.name if package else row.title
+    for row in rows:
+        name = packages.get(row.package_slug) or row.title
         briefs.append(
             {
                 "id": row.id,

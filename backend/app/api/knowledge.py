@@ -15,6 +15,7 @@ from ..schemas import (
     QuizResultOut,
     QuizSubmitIn,
 )
+from ..services.data_status import attach_status
 from ..services.knowledge_map import build_graph
 from ..services.evidence import record_evidence
 from ..services.planner import task_to_dict
@@ -50,7 +51,8 @@ def knowledge_graph(
     user: User = Depends(get_current_user),
 ) -> KnowledgeGraphOut:
     goal = get_user_goal(goal_id, user, db)
-    return KnowledgeGraphOut(**build_graph(db, user, goal))
+    data = attach_status(db, user.id, goal.id, build_graph(db, user, goal))
+    return KnowledgeGraphOut(**data)
 
 
 @router.post("/gaps/{gap_id}/verify", response_model=QuizGenerateOut)
@@ -77,7 +79,7 @@ async def submit_gap(
     gap = _get_gap(db, gap_id, user)
     goal = get_user_goal(gap.goal_id, user, db)
     try:
-        result = grade_quiz(db, user, goal, payload.quiz_id, payload.answers)
+        result = await grade_quiz(db, user, goal, payload.quiz_id, payload.answers)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     await quiz_service.enrich_explanations(result.get("wrong") or [])

@@ -78,18 +78,21 @@ def build_twin(
         for key, label in MISTAKE_CATEGORIES.items()
     ]
 
+    # 一次取 8 周任务，按周聚合，避免公网 RDS 连打 8 次
+    trend_start = today - timedelta(days=7 * 7 + 6)
+    all_tasks = db.scalars(
+        select(Task).where(
+            Task.user_id == user.id,
+            Task.goal_id == goal.id,
+            Task.day >= trend_start,
+            Task.day <= today,
+        )
+    ).all()
     trend = []
     for offset in range(7, -1, -1):
         week_end = today - timedelta(days=offset * 7)
         week_start = week_end - timedelta(days=6)
-        tasks = db.scalars(
-            select(Task).where(
-                Task.user_id == user.id,
-                Task.goal_id == goal.id,
-                Task.day >= week_start,
-                Task.day <= week_end,
-            )
-        ).all()
+        tasks = [task for task in all_tasks if week_start <= task.day <= week_end]
         judged = [task for task in tasks if task.status != "skipped"]
         done = [task for task in judged if task.status == "done"]
         trend.append(

@@ -46,6 +46,7 @@ from ..schemas import (
 )
 from ..security import hash_password, verify_password
 from ..services import account_security as guard
+from ..services.account_purge import purge_user
 
 router = APIRouter(prefix="/auth", tags=["认证与数据隐私"])
 
@@ -62,6 +63,7 @@ def _throttle(request: Request, bucket: str, limit: int, window: int) -> None:
 def register(
     payload: UserCreate, request: Request, db: OrmSession = Depends(get_db)
 ) -> Token:
+    _throttle(request, "register", limit=20, window=60)
     exists = db.scalar(select(User).where(User.username == payload.username))
     if exists:
         raise HTTPException(status_code=400, detail="该用户名已被注册")
@@ -83,6 +85,7 @@ def register(
 
 @router.post("/login", response_model=Token)
 def login(payload: UserLogin, request: Request, db: OrmSession = Depends(get_db)) -> Token:
+    _throttle(request, "login", limit=40, window=60)
     user = db.scalar(select(User).where(User.username == payload.username))
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=400, detail="用户名或密码错误")
@@ -569,27 +572,5 @@ def delete_me(user: User = Depends(get_current_user), db: OrmSession = Depends(g
 
     会话、密保与恢复码一并清除：账号注销后不应残留任何可用于登录的凭据。
     """
-    goal_ids = _goal_ids(db, user.id)
-    for model in (
-        MasteryHistory,
-        Mastery,
-        Task,
-        Mistake,
-        Report,
-        QuizAttempt,
-        Material,
-        ReplanLog,
-        AuthSession,
-        RecoveryCode,
-        PasswordResetTicket,
-    ):
-        db.query(model).filter(model.user_id == user.id).delete(synchronize_session=False)
-    db.query(RecoveryProfile).filter(RecoveryProfile.user_id == user.id).delete(
-        synchronize_session=False
-    )
-    if goal_ids:
-        db.query(KnowledgePoint).filter(KnowledgePoint.goal_id.in_(goal_ids)).delete(
-            synchronize_session=False
-        )
-    db.delete(user)
+    purge_user(db, user.id)
     db.commit()

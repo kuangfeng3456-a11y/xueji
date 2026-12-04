@@ -1,0 +1,16 @@
+# 华为云 SDK（组委会联调必装）。主依赖见 requirements.txt。
+# 安装：pip install -r requirements-cloud.txt
+huaweicloudsdkcore>=3.1.200
+huaweicloudsdkrds>=3.1.200
+huaweicloudsdkdcs>=3.1.200
+huaweicloudsdkocr>=3.1.200
+huaweicloudsdksis>=3.1.200
+huaweicloudsdkeip>=3.1.200
+huaweicloudsdkelb>=3.1.200
+huaweicloudsdkvpc>=3.1.200
+huaweicloudsdkiam>=3.1.200
+huaweicloudsdkecs>=3.1.200
+huaweicloudsdkobs>=3.1.200
+esdk-obs-python>=3.24.0
+# DEW/CSMS 凭据托管为可选；PyPI 包名随版本变化，缺省时系统接入页标明 sdk_missing
+# huaweicloudsdkcsms>=3.1.200

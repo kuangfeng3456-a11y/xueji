@@ -47,7 +47,10 @@ def test_export_latest_report_carries_ai_disclosure(api, auth, goal, db):
 
 
 def test_export_only_returns_own_report(api, auth, goal, db):
-    _seed_report(db, goal["id"], auth["user"]["id"] + 99)
+    from tests.fk_support import relaxed_foreign_keys
+
+    with relaxed_foreign_keys(db):
+        _seed_report(db, goal["id"], auth["user"]["id"] + 99)
     response = api("GET", f"/api/goals/{goal['id']}/reports/latest/export", token=auth["token"])
     assert response.status_code == 404
 

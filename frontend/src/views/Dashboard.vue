@@ -1,12 +1,15 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onActivated, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api'
 import { store, notify, daysLeft } from '../store'
-import { readDashCache, writeDashCache } from '../dashCache'
+import { busyLabel, createBusy } from '../interaction'
+import { nextRoundAction, stepDestination } from '../flow'
+import { readDashCache, readPlanTasks, writeDashCache, writePlanTasks } from '../dashCache'
 import DetailModal from '../components/DetailModal.vue'
 import TaskPracticeModal from '../components/TaskPracticeModal.vue'
 import CoachStream from '../components/CoachStream.vue'
+import RoundBoard from '../components/RoundBoard.vue'
 
 const router = useRouter()
 // Kong/swrv：有本地缓存则首帧直接出内容，骨架屏只留给冷启动
@@ -20,14 +23,19 @@ const practiceTask = ref(null)
 const openReason = ref(null)
 const whyMap = ref({})
 const whyLoading = ref(null)
+const round = ref(null)
+const nextFlow = computed(() => nextRoundAction(round.value))
+const activeSession = ref(null)
 const fatigue = ref(null)
+let openedOnce = false
 const filtering = ref('todo')
 
 // C3 实施意图微承诺
 const commitments = ref({ items: [], active_count: 0, max_active: 5 })
 const cSuggestions = ref([])
 const cStats = ref(null)
-const commitmentBusy = ref(false)
+const commitmentBusy = createBusy()
+const planBusy = createBusy()
 
 const ENERGY_LABELS = ['很差', '偏低', '一般', '不错', '充沛']
 const PACE_OPTIONS = [
@@ -44,7 +52,7 @@ const MASTERY_LEVELS = [
 ]
 
 const review = ref(null)
-const reviewBusy = ref(false)
+const reviewBusy = createBusy()
 const reviewForm = ref({
   energy: 3,
   hard_note: '',
@@ -68,16 +76,34 @@ const visibleTasks = computed(() => {
   return tasks.value
 })
 const doneCount = computed(() => tasks.value.filter((t) => t.status === 'done').length)
-const completion = computed(() =>
-  tasks.value.length ? Math.round((doneCount.value / tasks.value.length) * 100) : 0
-)
+const nextTask = computed(() => tasks.value.find((task) => task.status !== 'done' && task.status !== 'skipped') || null)
+const taskRatio = computed(() => (tasks.value.length ? Math.round((doneCount.value / tasks.value.length) * 100) : 0))
 const masteryAvg = computed(() => {
   const goal = data.value?.goal
   if (!goal) return 0
   return Math.round((goal.avg_mastery || 0) * 100)
 })
+const daysRemaining = computed(() => daysLeft(data.value?.goal?.exam_date))
+const examDateLabel = computed(() => {
+  const raw = String(data.value?.goal?.exam_date || '').slice(0, 10)
+  const [year, month, day] = raw.split('-').map(Number)
+  if (!year || !month || !day) return raw
+  return `${year}年${month}月${day}日`
+})
+const studiedRatio = computed(() => {
+  const budget = Number(data.value?.goal?.daily_minutes || 0)
+  const used = Number(data.value?.today_minutes || 0)
+  if (!budget) return 0
+  return Math.min(100, Math.round((used / budget) * 100))
+})
 const weakPoints = computed(() => (data.value?.weak_points || []).slice(0, 5))
 const rhythm = computed(() => data.value?.rhythm)
+const rhythmHours = computed(() => {
+  const row = rhythm.value
+  if (!row) return '—'
+  if (Array.isArray(row.peak_hours) && row.peak_hours.length) return row.peak_hours.join('、')
+  return row.peak_period_label || row.habit || '—'
+})
 const changes = computed(() => (data.value?.latest_changes || []).slice(0, 3))
 
 const budgetMinutes = computed(() => data.value?.goal?.daily_minutes || data.value?.today_minutes || 0)
@@ -190,7 +216,7 @@ function openPoint(point) {
       { label: '下次复习', value: point.next_review_at || '尚未安排' },
       { label: '建议', value: '先做一次针对性自测，再到知识漏洞地图确认是否需要修复任务。' }
     ],
-    linkTo: '/knowledge?tab=map',
+    linkTo: '/diagnosis?tab=map',
     linkText: '打开知识漏洞地图'
   }
 }
@@ -203,7 +229,7 @@ function openChange(change) {
       { label: '调整内容', value: change.detail },
       { label: '调整依据', value: '剩余时间、逾期任务、错题增长与掌握度变化共同决定。' }
     ],
-    linkTo: '/plan',
+    linkTo: '/plan?tab=plan',
     linkText: '查看完整计划'
   }
 }
@@ -234,6 +260,7 @@ async function load(goalId) {
     applyReview(data.value?.daily_review)
     const gid = goalId || store.currentGoalId || data.value?.goal?.id
     if (gid) writeDashCache(store.user?.id, gid, data.value)
+    refreshSession()
     if (gid) {
       setTimeout(() => {
         loadCommitments(gid)
@@ -262,8 +289,40 @@ function allocWidth(minutes) {
   return `${Math.min(100, Math.round((minutes / cap) * 100))}%`
 }
 
+function scrollToPlan() {
+  document.getElementById('today-plan')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+const liveSession = computed(() => (activeSession.value?.status === 'active' ? activeSession.value : null))
+
 function startFocusFor(task) {
-  router.push({ path: '/today', query: { tab: 'focus', task: String(task.id) } })
+  router.push({ path: '/today', query: { tab: 'focus', task: String(task.id), run: '1' } })
+}
+
+function resumeFocus() {
+  router.push({ path: '/today', query: { tab: 'focus' } })
+}
+
+function drillPoint(point) {
+  router.push({ path: '/today', query: { tab: 'quiz', kp: String(point.kp_id), count: 3 } })
+}
+
+function openTask(task) {
+  if (task.status === 'done') return
+  if (liveSession.value && liveSession.value.task_id === task.id) resumeFocus()
+  else startFocusFor(task)
+}
+
+async function refreshSession() {
+  if (!store.currentGoalId) {
+    activeSession.value = null
+    return
+  }
+  try {
+    activeSession.value = await api.activeFocus(store.currentGoalId)
+  } catch {
+    activeSession.value = null
+  }
 }
 
 function applyReview(row) {
@@ -283,34 +342,66 @@ function applyReview(row) {
 if (_seed?.data) applyReview(_seed.data?.daily_review)
 
 async function saveReview() {
-  if (!store.currentGoalId || reviewBusy.value) return
-  reviewBusy.value = true
+  if (!store.currentGoalId || reviewBusy.pending.value) return
   try {
-    const row = await api.saveDailyReview(store.currentGoalId, { ...reviewForm.value })
-    applyReview(row)
-    notify('今日复盘已保存')
+    await reviewBusy.run(async () => {
+      const row = await api.saveDailyReview(store.currentGoalId, { ...reviewForm.value })
+      applyReview(row)
+      notify('今日复盘已保存')
+    })
   } catch (e) {
     notify(e.message, true)
-  } finally {
-    reviewBusy.value = false
   }
 }
 
+
+function openRoundStep(step) {
+  if (!step) return
+  if (!round.value) {
+    const to = stepDestination(step.key, null, 'now')
+    if (to) router.push(to)
+    return
+  }
+  const current = round.value.phase
+  const locked = !step.done && step.key !== current && current !== 'done'
+  if (locked) {
+    if (nextFlow.value?.to) router.push(nextFlow.value.to)
+    return
+  }
+  const state = step.key === current ? 'now' : step.done ? 'done' : 'locked'
+  const to = stepDestination(step.key, round.value, state)
+  if (to) router.push(to)
+}
+
 async function changeTask(task, status) {
+  const previous = task.status
+  task.status = status
   try {
     await api.updateTask(store.currentGoalId, task.id, status)
+    const cached = readPlanTasks(store.user?.id, store.currentGoalId)
+    if (cached?.data) {
+      writePlanTasks(
+        store.user?.id,
+        store.currentGoalId,
+        cached.data.map((item) => (item.id === task.id ? { ...item, status } : item))
+      )
+    }
     await load(store.currentGoalId)
   } catch (e) {
+    task.status = previous
     notify(e.message, true)
   }
 }
 
 async function quickPlan() {
   if (!store.currentGoalId) return router.push('/plan?tab=goal')
+  if (planBusy.pending.value) return
   try {
-    const result = await api.generatePlan(store.currentGoalId, { days: 7, regenerate: false })
-    notify(result.summary)
-    await load(store.currentGoalId)
+    await planBusy.run(async () => {
+      const result = await api.generatePlan(store.currentGoalId, { days: 7, replace: false })
+      notify(result.summary)
+      await load(store.currentGoalId)
+    })
   } catch (e) {
     notify(e.message, true)
   }
@@ -337,49 +428,49 @@ async function loadCommitments(goalId) {
 }
 
 async function adopt(s) {
-  if (commitmentBusy.value) return
-  commitmentBusy.value = true
+  if (commitmentBusy.pending.value) return
   try {
-    await api.createCommitment({
-      goal_id: store.currentGoalId,
-      task_id: s.task_id,
-      if_condition: s.if_condition,
-      then_action: s.then_action,
-      source: 'coach'
+    await commitmentBusy.run(async () => {
+      await api.createCommitment({
+        goal_id: store.currentGoalId,
+        task_id: s.task_id,
+        if_condition: s.if_condition,
+        then_action: s.then_action,
+        source: 'coach'
+      })
+      notify('承诺已生效，今天做到它')
+      await loadCommitments(store.currentGoalId)
     })
-    notify('承诺已生效，今天做到它')
-    await loadCommitments(store.currentGoalId)
   } catch (e) {
     notify(e.message, true)
-  } finally {
-    commitmentBusy.value = false
   }
 }
 
 async function fulfillC(item) {
-  if (commitmentBusy.value) return
-  commitmentBusy.value = true
+  if (commitmentBusy.pending.value) return
+  const previous = item.status
+  item.status = 'fulfilled'
   try {
-    await api.fulfillCommitment(item.id)
-    notify('已记录：说到做到')
-    await loadCommitments(store.currentGoalId)
+    await commitmentBusy.run(async () => {
+      await api.fulfillCommitment(item.id)
+      notify('已记录：说到做到')
+      await loadCommitments(store.currentGoalId)
+    })
   } catch (e) {
+    item.status = previous
     notify(e.message, true)
-  } finally {
-    commitmentBusy.value = false
   }
 }
 
 async function cancelC(item) {
-  if (commitmentBusy.value) return
-  commitmentBusy.value = true
+  if (commitmentBusy.pending.value) return
   try {
-    await api.cancelCommitment(item.id)
-    await loadCommitments(store.currentGoalId)
+    await commitmentBusy.run(async () => {
+      await api.cancelCommitment(item.id)
+      await loadCommitments(store.currentGoalId)
+    })
   } catch (e) {
     notify(e.message, true)
-  } finally {
-    commitmentBusy.value = false
   }
 }
 
@@ -387,6 +478,12 @@ const COMMITMENT_STATES = { fulfilled: '已履行 ✓', missed: '未履行', can
 
 
 const dueCards = ref(0)
+const practiceToday = computed(() => data.value?.practice_today || { completed: 0, target: 20, remaining: 20 })
+const practiceRate = computed(() => {
+  const target = Number(practiceToday.value.target || 0)
+  if (!target) return 0
+  return Math.min(100, Math.round((Number(practiceToday.value.completed || 0) / target) * 100))
+})
 const cloudHealth = ref(null)
 
 async function loadDueCards(goalId) {
@@ -445,6 +542,14 @@ watch(
   },
   { immediate: true }
 )
+
+onActivated(() => {
+  if (!openedOnce) {
+    openedOnce = true
+    return
+  }
+  if (store.currentGoalId) load(store.currentGoalId)
+})
 </script>
 
 <template>
@@ -473,71 +578,130 @@ watch(
       <button class="link-quiet" type="button" @click="load(store.currentGoalId)">重试</button>
     </div>
     <div v-else-if="revalidating" class="stale-banner muted" aria-live="polite">正在同步最新进度…</div>
-    <section class="lead">
-      <div class="lead-copy">
-        <div class="lead-eyebrow">{{ data.goal.exam_name }} · 还剩 {{ daysLeft(data.goal.exam_date) }} 天 · 已连续 {{ data.streak || 0 }} 天</div>
-        <h2 class="lead-title">
-          {{ data.user.nickname }}，还有 <em>{{ daysLeft(data.goal.exam_date) }}</em> 天
-        </h2>
-        <p class="lead-quote">{{ data.coach_message }}</p>
-        <div class="lead-actions">
-          <router-link class="btn btn-solid" to="/plan?tab=exam">开始今日课程</router-link>
+    <section class="exam-clock" aria-label="考试倒计时和今日用时">
+      <div class="exam-clock-main">
+        <p class="exam-clock-name">{{ data.goal.exam_name }}</p>
+        <div class="exam-clock-figure">
+          <b>{{ daysRemaining }}</b>
+          <div>
+            <strong>天后考试</strong>
+            <span>{{ examDateLabel }}</span>
+          </div>
+        </div>
+        <p class="exam-clock-note">{{ data.coach_message }}</p>
+        <div class="exam-clock-actions">
+          <router-link class="btn btn-solid" to="/plan?tab=exam">去上课</router-link>
           <button class="btn btn-ghost" type="button" @click="router.push('/today?tab=focus')">
-            {{ data.goal.force_mode ? '强制学习' : '专注' }}
+            {{ data.goal.force_mode ? '强制学习' : '开始计时' }}
           </button>
         </div>
       </div>
-      <dl class="lead-metrics">
-        <div>
-          <dt>今日完成</dt>
-          <dd>{{ doneCount }}<span>/{{ tasks.length }}</span></dd>
-          <small>{{ completion }}% 完成率</small>
+      <div class="exam-clock-side">
+        <router-link class="clock-stat clock-stat-time" to="/today?tab=focus">
+          <span>今天已学</span>
+          <b>{{ data.today_minutes || 0 }}<small> / {{ data.goal.daily_minutes }} 分钟</small></b>
+          <div class="clock-bar" role="progressbar" :aria-valuenow="studiedRatio" aria-valuemin="0" aria-valuemax="100">
+            <i :style="{ width: studiedRatio + '%' }"></i>
+          </div>
+          <em>{{ studiedRatio }}% · 去计时</em>
+        </router-link>
+        <div class="clock-row">
+          <router-link class="clock-stat" to="/practice?tab=report">
+            <span>连续学习</span>
+            <b>{{ data.streak || 0 }}<small> 天</small></b>
+          </router-link>
+          <button class="clock-stat" type="button" @click="scrollToPlan">
+            <span>今日任务</span>
+            <b>{{ doneCount }}<small> / {{ tasks.length }}</small></b>
+          </button>
+          <router-link class="clock-stat" to="/diagnosis">
+            <span>掌握度</span>
+            <b>{{ masteryAvg }}<small> %</small></b>
+          </router-link>
+          <router-link class="clock-stat" to="/today?tab=flashcards">
+            <span>今日练习</span>
+            <b>{{ practiceToday.completed || 0 }}<small> / {{ practiceToday.target || 20 }}</small></b>
+          </router-link>
         </div>
-        <div>
-          <dt>投入分钟</dt>
-          <dd>{{ data.today_minutes }}<span>/{{ data.goal.daily_minutes }}</span></dd>
-          <small>每日预算</small>
-        </div>
-        <div>
-          <dt>平均掌握度</dt>
-          <dd>{{ masteryAvg }}<span>%</span></dd>
-          <small>{{ data.goal.knowledge_count }} 个知识点</small>
-        </div>
-        <div>
-          <dt>近 7 天错题</dt>
-          <dd>{{ data.mistake_count_7d }}</dd>
-          <small>近一周</small>
-        </div>
-      </dl>
+      </div>
     </section>
 
-    <section class="card" aria-label="今日学习闭环">
-      <div class="card-head">
-        <div>
-          <div class="card-title">今天走这一条</div>
-          <div class="card-sub">{{ data.next_step || '看课 → 随堂测 → 口语/错题 → 复盘' }}</div>
+    <RoundBoard place="today" @change="round = $event" />
+
+    <Transition v-if="!round" name="now" mode="out-in">
+      <section v-if="liveSession" key="live" class="now-card" aria-label="正在进行的计时">
+        <div class="now-top">
+          <p>计时进行中</p>
+          <span>还剩 {{ Math.max(1, Math.ceil((liveSession.remaining_seconds || 0) / 60)) }} 分钟</span>
         </div>
-        <router-link v-if="dueCards > 0" class="btn btn-ghost btn-sm" to="/today?tab=flashcards">
-          待复习 {{ dueCards }} 张
-        </router-link>
+        <h2>{{ liveSession.task_title || nextTask?.title || '专注' }}</h2>
+        <p class="now-meta">这次计时走的是专注页。做满时间才会打卡，并把分钟记进今天。</p>
+        <div class="now-actions">
+          <button class="btn btn-solid now-go" type="button" @click="resumeFocus">回到计时</button>
+          <button v-if="nextTask" class="btn btn-ghost" type="button" @click="practiceTask = nextTask">先练几道</button>
+        </div>
+      </section>
+      <section v-else-if="nextTask" :key="nextTask.id" class="now-card" aria-label="现在要做的任务">
+        <div class="now-top">
+          <p>现在做 · 还剩 {{ tasks.length - doneCount }} 件</p>
+          <span>{{ taskRatio }}%</span>
+        </div>
+        <h2>{{ nextTask.title }}</h2>
+        <p class="now-meta">{{ typeLabel(nextTask) }} · {{ nextTask.duration_min }} 分钟。开始后进入计时，结束才打卡。</p>
+        <div class="now-actions">
+          <button class="btn btn-solid now-go" type="button" @click="startFocusFor(nextTask)">
+            开始这 {{ nextTask.duration_min }} 分钟
+          </button>
+          <button class="btn btn-ghost" type="button" @click="practiceTask = nextTask">先练几道</button>
+        </div>
+        <div class="now-track" role="progressbar" :aria-valuenow="taskRatio" aria-valuemin="0" aria-valuemax="100">
+          <i :style="{ width: taskRatio + '%' }"></i>
+        </div>
+      </section>
+      <section v-else key="clear" class="now-card now-clear" aria-label="今天的任务已完成">
+        <p>今天的任务</p>
+        <h2>做完了</h2>
+        <p class="now-meta">{{ practiceToday.coach_line || practiceToday.trail_reason || '可以把今天学过的再过一遍，看看有没有站住。' }}</p>
+        <div class="now-actions">
+          <router-link v-if="(practiceToday.remaining || 0) > 0" class="btn btn-solid" to="/today?tab=flashcards">
+            接着练今天学过的，还差 {{ practiceToday.remaining }} 项
+          </router-link>
+          <router-link v-else-if="dueCards > 0" class="btn btn-solid" to="/today?tab=flashcards">还有 {{ dueCards }} 张到期的卡片</router-link>
+          <router-link v-else class="btn btn-solid" to="/today?tab=flashcards">再按今天学过的练一轮</router-link>
+          <router-link class="btn btn-ghost" to="/practice?tab=mistakes">去看看错题</router-link>
+          <button class="btn btn-ghost" type="button" @click="filtering = 'all'; scrollToPlan()">看完成记录</button>
+        </div>
+      </section>
+    </Transition>
+
+    <section v-if="practiceToday.trail_reason || practiceToday.coach_line || practiceToday.teachback_line || (practiceToday.completed || 0) > 0 || (practiceToday.teachback_passed || 0) > 0" class="today-trail" aria-label="今天的学习轨迹">
+      <div>
+        <p>今天学过的，正在连起来</p>
+        <h3>{{ practiceToday.teachback_line || practiceToday.coach_line || practiceToday.trail_reason || ('今天已经独立完成 ' + (practiceToday.completed || 0) + '/' + (practiceToday.target || 20) + ' 项。') }}</h3>
+        <p class="trail-meta">
+          看课 {{ practiceToday.lesson_count || 0 }} 次
+          · 计时 {{ practiceToday.focus_minutes || 0 }} 分钟
+          · 随堂测待补 {{ practiceToday.quiz_wrong || 0 }}
+          · 独立完成 {{ practiceToday.completed || 0 }}/{{ practiceToday.target || 20 }}
+          · 已讲清 {{ practiceToday.teachback_passed || 0 }} 点
+          <template v-if="(practiceToday.teachback_pending || 0) > 0"> · 还有 {{ practiceToday.teachback_pending }} 点要讲出来</template>
+        </p>
       </div>
-      <div class="row" style="gap: 8px; flex-wrap: wrap; margin-top: 10px">
-        <template v-if="data.loop_steps?.length">
-          <span v-for="step in data.loop_steps" :key="step.key" class="tag" :class="step.done ? 'tag-review' : 'tag-pending'">
-            {{ step.label }}{{ step.done ? ' · 已完成' : '' }}
-          </span>
-        </template>
-        <template v-else>
-          <router-link class="tag tag-pending" to="/plan?tab=exam">看课</router-link>
-          <router-link class="tag tag-pending" to="/today?tab=quiz">随堂测</router-link>
-          <router-link class="tag tag-pending" to="/today?tab=voice">口语</router-link>
-          <router-link class="tag tag-pending" to="/practice?tab=report">复盘</router-link>
-        </template>
-      </div>
-      <p v-if="data.weak_points?.length" class="small" style="margin-top: 10px">
-        当前较弱：{{ data.weak_points.slice(0, 3).map((item) => item.kp_name).join('、') }}
-      </p>
+      <router-link class="btn btn-solid" to="/today?tab=flashcards">{{ (practiceToday.teachback_pending || 0) > 0 ? '把刚学的讲出来' : '按今天学过的练' }}</router-link>
     </section>
+
+    <nav class="step-rail" aria-label="学习顺序">
+      <button
+        v-for="(step, index) in (round?.steps || [{ key: 'attend', label: '上课' }, { key: 'time', label: '计时' }, { key: 'try', label: '做题' }, { key: 'fix', label: '订正' }])"
+        :key="step.key"
+        type="button"
+        :class="{ on: round && step.key === round.phase, done: step.done }"
+        @click="openRoundStep(step)"
+      >
+        <i>{{ step.done ? '✓' : index + 1 }}</i>{{ step.label }}
+      </button>
+      <button v-if="nextFlow" type="button" class="step-next" @click="router.push(nextFlow.to)">{{ nextFlow.label }}</button>
+    </nav>
 
     <section
       v-if="fatigue?.fatigue && fatigue.fatigue.index >= 35"
@@ -562,11 +726,11 @@ watch(
     </details>
 
     <section class="home-grid">
-      <div class="panel">
+      <div id="today-plan" class="panel">
         <header class="panel-head">
           <div>
             <h3>今日计划</h3>
-            <p>按类型分组。点「开始计时」会带着这条任务进入专注，结束后自动打卡。</p>
+            <p>点一条就进入计时。计时做满，这条任务才打卡，分钟记在今天。</p>
           </div>
           <div class="segmented">
             <button :class="{ on: filtering === 'todo' }" @click="filtering = 'todo'">待完成</button>
@@ -582,20 +746,25 @@ watch(
               <h4>{{ group.label }}</h4>
               <span>{{ group.items.length }} 项 · {{ group.minutes }} 分钟</span>
             </header>
-            <ol class="task-list">
-              <li v-for="(task, index) in group.items" :key="task.id" class="task" :class="{ done: task.status === 'done' }">
-            <div class="task-index">{{ String(index + 1).padStart(2, '0') }}</div>
-            <div class="task-main">
-              <div class="task-line">
-                <span class="task-type">{{ typeLabel(task) }}</span>
-                <span class="task-title">{{ task.title }}</span>
-                <span class="task-min">{{ task.duration_min }}′</span>
-              </div>
-              <div class="task-meta">
-                <button class="link-quiet" @click="toggleReason(task)">
-                  {{ openReason === task.id ? '收起依据' : '为什么是它' }}
-                </button>
-                <button class="link-quiet" @click="practiceTask = task">练习一下</button>
+            <TransitionGroup name="check" tag="ol" class="check-list">
+              <li v-for="task in group.items" :key="task.id" class="check-row" :class="{ done: task.status === 'done' }">
+            <button
+              class="check"
+              :class="{ on: task.status === 'done' }"
+              type="button"
+              :disabled="task.status === 'done'"
+              :aria-label="task.status === 'done' ? '已打卡' : '开始计时'"
+              @click="openTask(task)"
+            ></button>
+            <div class="check-main">
+              <button class="check-body" type="button" :disabled="task.status === 'done'" @click="openTask(task)">
+                <b>{{ task.title }}</b>
+                <span>{{ typeLabel(task) }} · {{ task.duration_min }} 分钟</span>
+              </button>
+              <div class="check-more">
+                <button type="button" @click="practiceTask = task">做题</button>
+                <button type="button" @click="toggleReason(task)">{{ openReason === task.id ? '收起' : '依据' }}</button>
+                <button v-if="task.status !== 'skipped' && task.status !== 'done'" type="button" @click="changeTask(task, 'skipped')">跳过</button>
               </div>
               <div v-if="openReason === task.id" class="task-why">
                 <p class="task-reason">{{ (whyMap[task.id] && whyMap[task.id].reason) || task.reason }}</p>
@@ -627,35 +796,8 @@ watch(
                 <p v-else-if="whyMap[task.id] && whyMap[task.id].error" class="mini-note">{{ whyMap[task.id].error }}</p>
               </div>
             </div>
-            <div class="task-actions">
-              <button
-                v-if="task.status !== 'done'"
-                class="btn btn-sm btn-solid"
-                type="button"
-                title="开始专注计时"
-                @click="startFocusFor(task)"
-              >开始计时</button>
-              <button
-                v-if="task.status !== 'done'"
-                class="icon-btn"
-                title="标记完成"
-                @click="changeTask(task, 'done')"
-              >✓</button>
-              <button
-                v-else
-                class="icon-btn undo"
-                title="撤销完成"
-                @click="changeTask(task, 'pending')"
-              >↺</button>
-              <button
-                v-if="task.status !== 'skipped'"
-                class="icon-btn quiet"
-                title="跳过"
-                @click="changeTask(task, 'skipped')"
-              >—</button>
-            </div>
           </li>
-        </ol>
+            </TransitionGroup>
           </section>
         </div>
       </div>
@@ -668,12 +810,14 @@ watch(
           </header>
           <div v-if="!weakPoints.length" class="empty">暂无数据</div>
           <ul v-else class="rank-list">
-            <li v-for="point in weakPoints" :key="point.kp_id" @click="openPoint(point)">
-              <div class="rank-line">
-                <span>{{ point.kp_name }}</span>
-                <strong>{{ Math.round((point.value || 0) * 100) }}%</strong>
-              </div>
-              <div class="hairline-bar"><i :style="{ width: Math.round((point.value || 0) * 100) + '%' }"></i></div>
+            <li v-for="point in weakPoints" :key="point.kp_id">
+              <button class="rank-drill" type="button" @click="drillPoint(point)">
+                <div class="rank-line">
+                  <span>{{ point.kp_name }}</span>
+                  <strong>练 3 题</strong>
+                </div>
+                <div class="hairline-bar"><i :style="{ width: Math.round((point.value || 0) * 100) + '%' }"></i></div>
+              </button>
             </li>
           </ul>
         </section>
@@ -701,6 +845,8 @@ watch(
             </div>
             <div>
               <div class="mini-note">今日复盘</div>
+              <p v-if="practiceToday.teachback_line || practiceToday.trail_reason || practiceToday.coach_line" class="mini-note">{{ practiceToday.teachback_line || practiceToday.coach_line || practiceToday.trail_reason }}</p>
+              <p class="mini-note">今天独立完成 {{ review?.practice_completed ?? practiceToday.completed }}/{{ review?.practice_target ?? practiceToday.target }}。先回想再核对的才计入。讲清楚 {{ practiceToday.teachback_passed || 0 }} 个点<span v-if="(practiceToday.teachback_pending || 0) > 0">，还有 {{ practiceToday.teachback_pending }} 个待讲</span>。</p>
               <div class="energy-pills">
                 <button
                   v-for="n in 5"
@@ -714,12 +860,18 @@ watch(
                 最吃力的地方
                 <textarea v-model="reviewForm.hard_note" maxlength="500" rows="2" placeholder="可留空"></textarea>
               </label>
-              <button class="btn btn-solid btn-block" type="button" :disabled="reviewBusy" @click="saveReview">
-                {{ review ? '更新复盘' : '保存复盘' }}
+              <button
+                class="btn btn-solid btn-block"
+                type="button"
+                :disabled="reviewBusy.pending.value"
+                :aria-busy="reviewBusy.pending.value"
+                @click="saveReview"
+              >
+                {{ busyLabel(reviewBusy, review ? '更新复盘' : '保存复盘', '正在保存…') }}
               </button>
             </div>
             <dl class="fact-list" v-if="rhythm">
-              <div><dt>常学时段</dt><dd>{{ (rhythm.peak_hours || []).join('、') || '—' }}</dd></div>
+              <div><dt>常学时段</dt><dd>{{ rhythmHours }}</dd></div>
               <div><dt>28 天完成率</dt><dd>{{ Math.round((rhythm.completion_rate || 0) * 100) }}%</dd></div>
             </dl>
             <ul v-if="changes.length" class="note-list">
@@ -754,6 +906,489 @@ watch(
 </template>
 
 <style scoped>
+.study-steps {
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.study-steps li {
+  min-width: 0;
+}
+.study-steps a {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 132px;
+  padding: 14px;
+  background: #f6f1e7;
+  border-radius: 12px;
+  color: inherit;
+  text-decoration: none;
+  transition: background 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
+}
+.study-steps a:hover {
+  background: #fff;
+  box-shadow: 0 8px 22px rgba(28, 25, 23, 0.08);
+}
+.study-steps a:active {
+  transform: scale(0.98);
+}
+.study-steps span {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #c2410c;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+.study-steps b {
+  display: block;
+  font-size: 15px;
+  color: #1c1917;
+}
+.study-steps p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #78716c;
+}
+.study-steps em {
+  margin-top: auto;
+  font-size: 13px;
+  font-style: normal;
+  font-weight: 700;
+  color: #9a3412;
+}
+.study-steps a:hover em::after {
+  content: " →";
+}
+a.clock-stat,
+button.clock-stat {
+  display: block;
+  width: 100%;
+  color: inherit;
+  text-align: left;
+  text-decoration: none;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  border-radius: 10px;
+  padding: 6px 8px;
+  margin: -6px -8px;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+a.clock-stat:hover,
+button.clock-stat:hover {
+  background: rgba(255, 253, 248, 0.72);
+}
+a.clock-stat:active,
+button.clock-stat:active {
+  transform: scale(0.98);
+}
+.task-open {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.task-open:hover:not(:disabled) {
+  color: #9a3412;
+}
+.task-open:disabled {
+  cursor: default;
+}
+.study-weak {
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: #44403c;
+}
+.exam-clock {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(260px, 0.9fr);
+  gap: 28px;
+  align-items: stretch;
+  padding: 22px 24px;
+  background: #fffdf8;
+  border: 1px solid #e6dccb;
+  border-radius: 18px;
+}
+.exam-clock-name {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #9a3412;
+}
+.exam-clock-figure {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+.exam-clock-figure b {
+  font-size: 76px;
+  line-height: 0.85;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+  color: #c2410c;
+}
+.exam-clock-figure strong {
+  display: block;
+  font-size: 20px;
+  font-weight: 700;
+  color: #1c1917;
+}
+.exam-clock-figure span {
+  display: block;
+  margin-top: 4px;
+  font-size: 13px;
+  color: #78716c;
+}
+.exam-clock-note {
+  margin: 16px 0 0;
+  max-width: 36em;
+  font-size: 14px;
+  line-height: 1.7;
+  color: #44403c;
+}
+.exam-clock-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+.exam-clock-side {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px;
+  background: #f6f1e7;
+  border-radius: 14px;
+}
+.clock-stat span {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: #78716c;
+}
+.clock-stat b {
+  display: block;
+  margin-top: 4px;
+  font-size: 28px;
+  line-height: 1.1;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #1c1917;
+}
+.clock-stat small {
+  font-size: 13px;
+  font-weight: 600;
+  color: #78716c;
+}
+.clock-bar {
+  height: 8px;
+  margin-top: 12px;
+  border-radius: 999px;
+  background: #e7dfd1;
+  overflow: hidden;
+}
+.clock-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #c2410c;
+}
+.clock-stat-time em {
+  display: block;
+  margin-top: 6px;
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 700;
+  color: #9a3412;
+}
+.clock-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.clock-row .clock-stat b {
+  font-size: 22px;
+}
+@media (max-width: 860px) {
+  .study-steps {
+    grid-template-columns: 1fr 1fr;
+  }
+  .exam-clock {
+    grid-template-columns: 1fr;
+    padding: 16px;
+  }
+  .exam-clock-figure b {
+    font-size: 60px;
+  }
+}
+.now-card {
+  padding: 22px 24px;
+  background: #1c1917;
+  color: #faf6ef;
+  border-radius: 18px;
+}
+.now-card h2 {
+  margin: 8px 0 0;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+.now-top,
+.now-clear > p {
+  display: flex;
+  justify-content: space-between;
+  margin: 0;
+  color: #fdba74;
+  font-size: 13px;
+  font-weight: 700;
+}
+.now-meta {
+  margin: 6px 0 0;
+  color: #d6d3d1;
+}
+.now-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-top: 16px;
+}
+.now-go,
+.now-finish {
+  min-height: 46px;
+  padding: 0 18px;
+  font-size: 16px;
+}
+.now-finish {
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 10px;
+  background: transparent;
+  color: #fff;
+  font-weight: 700;
+  cursor: pointer;
+}
+.now-finish:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.now-finish:active,
+.now-go:active {
+  transform: scale(0.97);
+}
+.now-track {
+  height: 6px;
+  margin-top: 16px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.now-track i {
+  display: block;
+  height: 100%;
+  background: #c2410c;
+}
+.now-clear {
+  background: #fffdf8;
+  color: #1c1917;
+  border: 1px solid #e6dccb;
+}
+.now-enter-active,
+.now-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.now-enter-from {
+  opacity: 0;
+  transform: translateY(8px);
+}
+.now-leave-to {
+  opacity: 0;
+  transform: translateY(-8px);
+}
+.step-rail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.step-rail button,
+.step-rail a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid #e6dccb;
+  border-radius: 999px;
+  background: #fffdf8;
+  color: #44403c;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+.step-rail button.on {
+  background: #c2410c;
+  border-color: transparent;
+  color: #fff;
+}
+.step-rail button.done {
+  background: #e7f6ee;
+  border-color: #b7e4c7;
+  color: #178a45;
+}
+.step-rail button.step-next {
+  margin-left: auto;
+  background: var(--accent, #c2410c);
+  border-color: transparent;
+  color: #fff;
+}
+.step-rail i {
+  font-style: normal;
+}
+.check-list {
+  position: relative;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.check-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px;
+  background: #fff;
+  border: 1px solid #e6dccb;
+  border-radius: 14px;
+}
+.check {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  margin-top: 2px;
+  border: 2px solid #c2410c;
+  border-radius: 50%;
+  background: #fff;
+  cursor: pointer;
+  position: relative;
+}
+.check.on {
+  background: #c2410c;
+}
+.check.on::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 3px;
+  width: 6px;
+  height: 12px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.check-main {
+  flex: 1;
+  min-width: 0;
+}
+.check-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.check-body b {
+  font-size: 16px;
+}
+.check-body span {
+  font-size: 12px;
+  color: #78716c;
+}
+.check-body:disabled {
+  cursor: default;
+}
+.check-row.done .check-body b {
+  color: #a8a29e;
+  text-decoration: line-through;
+}
+.check-more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.check-more button {
+  border: 0;
+  border-radius: 999px;
+  background: #f6f1e7;
+  color: #9a3412;
+  padding: 4px 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.check-more button:hover {
+  background: #efe4d4;
+}
+.check-enter-active,
+.check-leave-active,
+.check-move {
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+.check-leave-active {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+.check-enter-from,
+.check-leave-to {
+  opacity: 0;
+  transform: translateX(16px);
+}
+.rank-drill {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rank-drill strong {
+  color: #9a3412;
+}
+@media (prefers-reduced-motion: reduce) {
+  .now-enter-active,
+  .now-leave-active,
+  .check-enter-active,
+  .check-leave-active,
+  .check-move {
+    transition: none;
+  }
+}
 .fatigue-banner {
   display: flex;
   align-items: center;

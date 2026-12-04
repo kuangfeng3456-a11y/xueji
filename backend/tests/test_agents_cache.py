@@ -167,11 +167,12 @@ def test_diagnose_falls_back_when_llm_output_invalid(monkeypatch):
 
 def test_skills_registry():
     registered = skills.list_skills()
-    assert len(registered) == 8
-    assert {item["agent"] for item in registered} == {"Planner", "Diagnoser", "Coach", "Reporter"}
+    names = {item["name"] for item in registered}
+    assert len(registered) == 19
+    assert {"plan-builder", "learning-cockpit", "ai-panel", "weekly-review"} <= names
     builder = skills.get_skill("skill-package-builder")
     assert builder is not None and builder["rules"]
-    assert skills.get_skill("plan-builder")["name"] == "plan-builder"
+    assert skills.get_skill("plan-builder")["agent"] == "Planner"
     assert skills.get_skill("missing") is None
 
 

@@ -170,6 +170,26 @@ def test_extract_knowledge_points_falls_back_when_payload_empty(monkeypatch):
     assert points
 
 
+def test_extract_llm_points_returns_model_tree(monkeypatch):
+    payload = {
+        "points": [
+            {"name": "阅读", "parent": None, "weight": 1.6},
+            {"name": "仔细阅读", "parent": "阅读", "weight": 1.4},
+        ]
+    }
+    monkeypatch.setattr(materials, "llm", _FakeLLM(payload))
+    points, engine = asyncio.run(materials.extract_llm_points("# 阅读\n- 选词填空"))
+    assert engine == "llm"
+    assert [item["name"] for item in points] == ["阅读", "仔细阅读"]
+
+
+def test_extract_llm_points_empty_when_model_off(monkeypatch):
+    monkeypatch.setattr(materials, "llm", _FakeLLM({"points": [{"name": "阅读"}]}, available=False))
+    points, engine = asyncio.run(materials.extract_llm_points("# 阅读"))
+    assert points == []
+    assert engine == "llm-off"
+
+
 def test_extract_knowledge_points_llm_unavailable_uses_rules(monkeypatch):
     monkeypatch.setattr(materials, "llm", _FakeLLM({"points": [{"name": "听力"}]}, available=False))
     points, engine = asyncio.run(materials.extract_knowledge_points("- 听力"))

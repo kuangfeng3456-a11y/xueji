@@ -4,6 +4,7 @@ import { cloudSpeechReady, startRecorder } from '../voiceInput'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { store, notify } from '../store'
+import RoundBoard from '../components/RoundBoard.vue'
 
 function nowTime() {
   const d = new Date()
@@ -44,7 +45,7 @@ const mode = ref(route.query.mode === 'shadow' ? 'shadow' : 'chat')
 const sessionId = ref(0)
 const sessions = ref([])
 const inputChannel = ref('语音输入可用文字代替')
-const outputChannel = ref('朗读会优先尝试云端语音，未开通时改用本机')
+const outputChannel = ref('朗读已就绪')
 let capture = null
 
 const SHADOW_BANK = [
@@ -261,8 +262,17 @@ async function scrollToBottom() {
   if (listRef.value) listRef.value.scrollTop = listRef.value.scrollHeight
 }
 
-function addMessage(role, text, source = 'rule', suggestions = [], followup = false) {
-  messages.value.push({ role, text, source, suggestions, followup, time: nowTime() })
+function addMessage(role, text, source = 'rule', suggestions = [], followup = false, actions = []) {
+  messages.value.push({ role, text, source, suggestions, followup, actions, time: nowTime() })
+}
+
+function runAction(action) {
+  if (!action?.path) return
+  const query = { ...(action.query || {}) }
+  Object.keys(query).forEach((key) => {
+    if (query[key] === '' || query[key] == null) delete query[key]
+  })
+  router.push({ path: action.path, query })
 }
 
 function showTime(index) {
@@ -291,9 +301,14 @@ async function ensureSession() {
 
 const greeting = () => ({
   role: 'coach',
-  text: '你好，我是学迹教练。你可以直接问我「今天学什么」「我的薄弱点」「还剩几天」，也可以点击麦克风说话。下一句可以接着问「为什么」。',
+  text: '我是学迹教练。别只听建议——直接让我「考我一下」、问「写作怎么练」，或点下面动作跳进练习。',
   source: 'rule',
-  suggestions: ['今天学什么', '我的薄弱点', '还剩几天', '怎么复习'],
+  suggestions: ['考我一下', '写作怎么练', '今天学什么', '我的薄弱点'],
+  actions: [
+    { label: '立刻练薄弱点', path: '/today', query: { tab: 'quiz', count: 3 } },
+    { label: '开始专注', path: '/today', query: { tab: 'focus' } },
+    { label: '跟读评测', path: '/today', query: { tab: 'voice', mode: 'shadow' } }
+  ],
   time: nowTime()
 })
 
@@ -395,7 +410,7 @@ async function startListening() {
       inputChannel.value = '本机语音识别'
     }
   } else {
-    inputChannel.value = '本机语音识别（云端未开通）'
+    inputChannel.value = '本机语音识别'
   }
   useWebSpeech((said) => {
     question.value = said
@@ -421,8 +436,8 @@ async function sendCloudAudio(blob) {
       applySessionReply(data.transcript, data)
       return
     }
-    inputChannel.value = data.fallback_label || '请改用文字输入'
-    notify(data.fallback_label || '云端语音识别不可用，请改用文字', true)
+    inputChannel.value = '请改用文字输入'
+    notify('这次没有识别到语音，请改用文字', true)
   } catch (e) {
     notify(e.message || '语音发送失败，请改用文字', true)
   } finally {
@@ -511,7 +526,14 @@ function applySessionReply(transcript, data) {
   question.value = ''
   showQuick.value = false
   showEmoji.value = false
-  addMessage('coach', data.answer, data.source || 'rule', data.suggestions || [], Boolean(data.followup))
+  addMessage(
+    'coach',
+    data.answer,
+    data.source || 'rule',
+    data.suggestions || [],
+    Boolean(data.followup),
+    data.actions || []
+  )
   speak(data.answer)
 }
 
@@ -527,12 +549,19 @@ async function ask(text) {
     const id = await ensureSession()
     const saved = await api.coachMessage(id, { text: content, goal_id: store.currentGoalId || null })
     addMessage('user', content, 'user')
-    addMessage('coach', saved.answer, saved.source || 'rule', saved.suggestions || [], Boolean(saved.followup))
+    addMessage(
+      'coach',
+      saved.answer,
+      saved.source || 'rule',
+      saved.suggestions || [],
+      Boolean(saved.followup),
+      saved.actions || []
+    )
     const listed = await api.coachSessions().catch(() => null)
     if (listed?.items) sessions.value = listed.items
     speak(saved.answer)
   } catch (e) {
-    addMessage('coach', `抱歉，暂时没能回答：${e.message}`, 'error', ['今天学什么', '我的薄弱点'])
+    addMessage('coach', `抱歉，暂时没能回答：${e.message}`, 'error', ['考我一下', '写作怎么练'])
   } finally {
     busy.value = false
     await scrollToBottom()
@@ -632,10 +661,6 @@ onMounted(() => {
       }
     }).catch(() => {})
   }
-  cloudSpeechReady(api).then((ready) => {
-    inputChannel.value = ready ? '可使用云端语音识别' : '云端语音识别未开通，将使用本机或文字'
-    outputChannel.value = ready ? '朗读优先使用云端语音' : '云端语音合成未开通，将使用本机朗读'
-  })
 })
 
 onBeforeUnmount(() => {
@@ -646,7 +671,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="wx-chat">
+  <div>
+  <div v-if="!store.currentGoalId" class="empty" style="padding: 24px">
+    还没有考试目标。请先到 <router-link class="link-btn" to="/setup">开始设置</router-link> 创建目标后再使用语音教练。
+  </div>
+  <div v-else class="wx-chat">
+    <RoundBoard place="speak" compact />
     <div class="wx-header">
       <div class="wx-header-info">
         <div class="wx-header-avatar">迹</div>
@@ -669,8 +699,10 @@ onBeforeUnmount(() => {
       <div v-for="(line, index) in closingNote.takeaways" :key="index">{{ line }}</div>
       <div>{{ closingNote.next_practice }}</div>
     </div>
-    <p v-if="mode === 'chat' && pathHint" class="wx-note">今天的下一步：{{ pathHint }}</p>
-    <p v-if="mode === 'chat'" class="wx-note">会记住这次对话里的追问。{{ inputChannel }}。{{ outputChannel }}。</p>
+    <div v-if="mode === 'chat' && pathHint" class="wx-note row" style="gap: 8px; flex-wrap: wrap; align-items: center">
+      <span>今天的下一步：{{ pathHint }}</span>
+      <button type="button" class="btn btn-sm" @click="router.push({ path: '/today', query: { tab: 'focus' } })">去做</button>
+    </div>
     <div v-if="mode === 'chat'" class="row" style="gap: 8px; padding: 0 12px 8px; flex-wrap: wrap">
       <button type="button" class="btn btn-ghost btn-sm" @click="startNewSession">新的对话</button>
       <button
@@ -686,7 +718,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="mode === 'shadow'" class="shadow-lab">
-      <p class="shadow-lead">同一句内容按顺序练习：先听懂，再跟读，再遮词，再向教练复述，最后把难点放进今天的复习。</p>
+      <p class="shadow-lead">听懂 → 跟读 → 遮词 → 复述 → 复习</p>
       <div class="row" style="gap: 6px; flex-wrap: wrap; margin-bottom: 8px">
         <span v-for="(label, index) in ladder" :key="label" class="tag" :class="index === ladderIndex ? 'tag-study' : index < ladderIndex ? 'tag-review' : 'tag-pending'">
           {{ index + 1 }}. {{ label }}
@@ -736,6 +768,17 @@ onBeforeUnmount(() => {
               <span v-else-if="message.source === 'rule'" class="wx-tag wx-tag-rule">学习记录</span>
               <button v-if="synthesisSupported" class="wx-read-btn" @click="speak(message.text)">朗读</button>
             </div>
+            <div v-if="message.actions?.length" class="wx-suggestions">
+              <button
+                v-for="action in message.actions"
+                :key="action.label"
+                class="wx-suggestion wx-action"
+                type="button"
+                @click="runAction(action)"
+              >
+                {{ action.label }}
+              </button>
+            </div>
             <div v-if="message.suggestions?.length" class="wx-suggestions">
               <button
                 v-for="s in message.suggestions"
@@ -761,29 +804,29 @@ onBeforeUnmount(() => {
 
     <div v-if="mode === 'chat' && showQuick" class="wx-quick-panel">
       <div class="wx-quick-grid">
-        <button class="wx-quick-item" @click="ask('今天学什么')">
-          <span class="wx-quick-icon">📋</span>
-          <span>今天学什么</span>
+        <button class="wx-quick-item" @click="ask('考我一下')">
+          <span class="wx-quick-icon">🧪</span>
+          <span>考我一下</span>
+        </button>
+        <button class="wx-quick-item" @click="ask('写作怎么练')">
+          <span class="wx-quick-icon">✍️</span>
+          <span>写作怎么练</span>
         </button>
         <button class="wx-quick-item" @click="ask('我的薄弱点是什么')">
           <span class="wx-quick-icon">🎯</span>
           <span>我的薄弱点</span>
         </button>
-        <button class="wx-quick-item" @click="ask('考试还剩几天')">
-          <span class="wx-quick-icon">⏰</span>
-          <span>还剩几天</span>
+        <button class="wx-quick-item" @click="ask('今天学什么')">
+          <span class="wx-quick-icon">📋</span>
+          <span>今天学什么</span>
         </button>
-        <button class="wx-quick-item" @click="ask('复习应该怎么安排')">
-          <span class="wx-quick-icon">📚</span>
-          <span>复习安排</span>
+        <button class="wx-quick-item" @click="runAction({ label: '开始专注', path: '/today', query: { tab: 'focus' } })">
+          <span class="wx-quick-icon">⏱️</span>
+          <span>开始专注</span>
         </button>
-        <button class="wx-quick-item" @click="ask('我的错题情况怎么样')">
-          <span class="wx-quick-icon">📝</span>
-          <span>错题情况</span>
-        </button>
-        <button class="wx-quick-item" @click="ask('怎么提高学习效率')">
-          <span class="wx-quick-icon">💡</span>
-          <span>提高效率</span>
+        <button class="wx-quick-item" @click="setMode('shadow')">
+          <span class="wx-quick-icon">🔊</span>
+          <span>跟读评测</span>
         </button>
       </div>
     </div>
@@ -817,6 +860,7 @@ onBeforeUnmount(() => {
       <button class="wx-input-btn" @click="showQuick = !showQuick; showEmoji = false">+</button>
       <button v-if="question.trim()" class="wx-send-btn" :disabled="busy" @click="ask()">发送</button>
     </div>
+  </div>
   </div>
 </template>
 

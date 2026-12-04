@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onActivated, ref, watch } from 'vue'
 import { api } from '../api'
 import { store, notify } from '../store'
 import { readPlanTasks, writePlanTasks } from '../dashCache'
@@ -246,7 +246,17 @@ async function loadPreview() {
   }
 }
 
+let openedOnce = false
+
 watch(() => store.currentGoalId, load, { immediate: true })
+
+onActivated(() => {
+  if (!openedOnce) {
+    openedOnce = true
+    return
+  }
+  load()
+})
 </script>
 
 <template>

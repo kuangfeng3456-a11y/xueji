@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { router } from '@kit.ArkUI';
 import { http } from '@kit.NetworkKit';
-import { ApiClient, readField } from '../common/ApiClient';
+import { ApiClient, parseObject, readArray, readField } from '../common/ApiClient';
 import { AppNav } from '../common/AppNav';
 
 @Entry
@@ -34,10 +34,10 @@ struct ReviewPage {
         http.RequestMethod.GET,
         '/dashboard?goal_id=' + this.client.goalId
       );
-      const board = JSON.parse(boardText) as ESObject;
+      const board = parseObject(boardText);
       this.summary = readField(board, 'coach_message');
       const mistakes = readField(board, 'mistake_count_7d');
-      const points = board['weak_points'] as Array<ESObject>;
+      const points = readArray(board, 'weak_points');
       const names: string[] = [];
       if (points) {
         for (let i = 0; i < points.length && i < 3; i++) {
@@ -55,7 +55,7 @@ struct ReviewPage {
           '/goals/' + this.client.goalId + '/reports/latest'
         );
         if (reportText && reportText !== 'null') {
-          const report = JSON.parse(reportText) as ESObject;
+          const report = parseObject(reportText);
           this.report = readField(report, 'content');
           if (this.report.length === 0) {
             this.report = readField(report, 'focus');

@@ -179,6 +179,8 @@ def compute_risks(
     today: Optional[date] = None,
     high: float = DEFAULT_HIGH,
     medium: float = DEFAULT_MEDIUM,
+    *,
+    persist: bool = True,
 ) -> List[Dict]:
     today = today or date.today()
     points = db.scalars(select(KnowledgePoint).where(KnowledgePoint.goal_id == goal.id)).all()
@@ -190,14 +192,16 @@ def compute_risks(
     task_stats = _task_stats(db, user.id, goal.id, today)
     reverse = _reverse_edges(db, goal.id)
 
-    existing = {
-        row.kp_id: row
-        for row in db.scalars(
-            select(RiskPrediction).where(
-                RiskPrediction.user_id == user.id, RiskPrediction.goal_id == goal.id
-            )
-        ).all()
-    }
+    existing = {}
+    if persist:
+        existing = {
+            row.kp_id: row
+            for row in db.scalars(
+                select(RiskPrediction).where(
+                    RiskPrediction.user_id == user.id, RiskPrediction.goal_id == goal.id
+                )
+            ).all()
+        }
 
     results: List[Dict] = []
     for point in leaves:
@@ -251,36 +255,52 @@ def compute_risks(
         }
         level = _level(score, high, medium)
 
-        row = existing.get(point.id)
-        if row is None:
-            row = RiskPrediction(user_id=user.id, goal_id=goal.id, kp_id=point.id)
-            db.add(row)
-        row.risk_score = score
-        row.level = level
-        row.factors = json.dumps(factors, ensure_ascii=False)
-        row.evidence = json.dumps(evidence, ensure_ascii=False)
-        row.confidence = confidence
-        row.sample_size = sample_size
-        row.engine = "rule"
-        row.model_version = MODEL_VERSION
-        if row.status in (None, "", "active"):
-            row.status = "active"
-        row.updated_at = datetime.utcnow()
-        db.flush()
+        if persist:
+            row = existing.get(point.id)
+            if row is None:
+                row = RiskPrediction(user_id=user.id, goal_id=goal.id, kp_id=point.id)
+                db.add(row)
+            row.risk_score = score
+            row.level = level
+            row.factors = json.dumps(factors, ensure_ascii=False)
+            row.evidence = json.dumps(evidence, ensure_ascii=False)
+            row.confidence = confidence
+            row.sample_size = sample_size
+            row.engine = "rule"
+            row.model_version = MODEL_VERSION
+            if row.status in (None, "", "active"):
+                row.status = "active"
+            row.updated_at = datetime.utcnow()
+            db.flush()
 
-        record_evidence(
-            db,
-            user.id,
-            goal.id,
-            "risk_forecast",
-            point.name[:60],
-            {"risk_score": score, "level": level, "factors": factors, "confidence": confidence},
-            f"{point.name} 风险分 {score}（{level}）",
-            engine="rule",
-        )
-        results.append(risk_to_dict(row, point_map))
+            record_evidence(
+                db,
+                user.id,
+                goal.id,
+                "risk_forecast",
+                point.name[:60],
+                {"risk_score": score, "level": level, "factors": factors, "confidence": confidence},
+                f"{point.name} 风险分 {score}（{level}）",
+                engine="rule",
+            )
+            results.append(risk_to_dict(row, point_map))
+        else:
+            results.append(
+                {
+                    "kp_id": point.id,
+                    "kp_name": point.name,
+                    "risk_score": score,
+                    "level": level,
+                    "factors": factors,
+                    "evidence": evidence,
+                    "confidence": confidence,
+                    "sample_size": sample_size,
+                    "status": "active",
+                }
+            )
 
-    db.commit()
+    if persist:
+        db.commit()
     results.sort(key=lambda item: item["risk_score"], reverse=True)
     return results
 

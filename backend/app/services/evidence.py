@@ -8,7 +8,16 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import Evidence, User
+from ..models import Evidence, LsvSnapshot, User
+
+
+def _latest_snapshot_id(db: Session, user_id: int, goal_id: int) -> Optional[str]:
+    return db.scalar(
+        select(LsvSnapshot.snapshot_id)
+        .where(LsvSnapshot.user_id == user_id, LsvSnapshot.goal_id == goal_id)
+        .order_by(LsvSnapshot.id.desc())
+        .limit(1)
+    )
 
 
 def record_evidence(
@@ -27,10 +36,18 @@ def record_evidence(
 ) -> Evidence:
     enriched: Dict[str, Any] = dict(payload or {})
     enriched.setdefault("evidence_version", "2.0")
-    enriched.setdefault(
-        "snapshot_id",
-        f"ev_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}",
-    )
+    if enriched.get("snapshot_id"):
+        enriched.setdefault("snapshot_linked", True)
+    else:
+        linked = _latest_snapshot_id(db, user_id, goal_id)
+        if linked:
+            enriched["snapshot_id"] = linked
+            enriched["snapshot_linked"] = True
+        else:
+            enriched["snapshot_id"] = (
+                f"ev_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
+            )
+            enriched["snapshot_linked"] = False
     if prompt_id:
         enriched.setdefault("prompt_id", prompt_id)
     enriched.setdefault("validation", validation)

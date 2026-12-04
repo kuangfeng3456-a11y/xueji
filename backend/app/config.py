@@ -195,6 +195,17 @@ class Settings:
     LLM_DAILY_TOKEN_BUDGET = int(os.getenv("LLM_DAILY_TOKEN_BUDGET", "0"))
     LLM_AUDIT_ENABLED = os.getenv("LLM_AUDIT_ENABLED", "true").lower() in ("1", "true", "yes", "on")
 
+    # ===== 视觉复核（YOLO · 端侧语义在场判断，可选依赖 onnxruntime）=====
+    # 权重不入库，默认读 backend/models/yolov8n.onnx；未安装 onnxruntime 或权重缺失时
+    # 服务返回 not_configured / sdk_missing，前端自动回退端侧亮度 + 帧差判断。
+    YOLO_ENABLED = os.getenv("YOLO_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+    YOLO_MODEL_PATH = os.getenv("YOLO_MODEL_PATH", str(BASE_DIR / "models" / "yolov8n.onnx"))
+    YOLO_INPUT_SIZE = int(os.getenv("YOLO_INPUT_SIZE", "640"))
+    YOLO_CONF = float(os.getenv("YOLO_CONF", "0.25"))
+    YOLO_IOU = float(os.getenv("YOLO_IOU", "0.45"))
+    YOLO_PERSON_MIN_AREA = float(os.getenv("YOLO_PERSON_MIN_AREA", "0.03"))
+    YOLO_ALERT_CONF = float(os.getenv("YOLO_ALERT_CONF", "0.35"))
+
     CORS_ORIGINS = [
         item.strip()
         for item in os.getenv(

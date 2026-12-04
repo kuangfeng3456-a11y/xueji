@@ -10,12 +10,15 @@
  */
 import { computed, ref, watch } from 'vue'
 import { api, apiUrl } from '../api'
-import { store, notify } from '../store'
+import { publicCopy } from '../present'
+import { store, notify, currentGoal } from '../store'
 import QuizMaterial from '../components/QuizMaterial.vue'
+import RoundBoard from '../components/RoundBoard.vue'
 
 const plan = ref(null)
 const dayDetail = ref(null)
 const loading = ref(true)
+const planReady = ref(false)
 const dayLoading = ref(false)
 const currentDay = ref(1)
 const error = ref('')
@@ -25,7 +28,27 @@ const quiz = ref(null)
 const quizAnswers = ref([])
 const quizResult = ref(null)
 const examBusy = ref(false)
+const quizSlot = ref('')
 const playing = ref(null)
+const roundPoint = ref('')
+
+function onRound(card) {
+  roundPoint.value = card?.kp_name || ''
+}
+
+const orderedSlots = computed(() => {
+  const slots = dayDetail.value?.slots || []
+  const name = roundPoint.value
+  if (!name) return slots
+  const hit = (slot) => (slot.kp_names || []).includes(name) || String(slot.title || '').includes(name)
+  return [...slots].sort((a, b) => Number(hit(b)) - Number(hit(a)))
+})
+
+function slotIsRound(slot) {
+  const name = roundPoint.value
+  if (!name) return false
+  return (slot.kp_names || []).includes(name) || String(slot.title || '').includes(name)
+}
 
 function openPlayer(video) {
   if (!video) return
@@ -111,20 +134,101 @@ const materialOrder = computed(() => {
   return order
 })
 
+function provisionalDay(index) {
+  const row = (plan.value?.days || []).find((item) => item.day_index === index)
+  if (!row) return null
+  const stage = (plan.value?.stages || []).find((item) => item.title === row.stage_title) || null
+  return {
+    day_index: row.day_index,
+    day_date: row.day_date,
+    phase: row.phase,
+    has_stage_exam: row.has_stage_exam,
+    summary: row.summary,
+    stage: stage
+      ? {
+          id: stage.id,
+          phase: stage.phase,
+          title: stage.title,
+          ratio: stage.ratio,
+          target_retention: stage.target_retention,
+          exam_score: stage.exam_score,
+          exam_total: stage.exam_total,
+          exam_passed: stage.exam_passed
+        }
+      : null,
+    slots: row.slots || []
+  }
+}
+
+function localPlanKey(goalId) {
+  return `xueji-exam-prep:${goalId}`
+}
+
+function readLocalPlan(goalId) {
+  try {
+    const data = JSON.parse(sessionStorage.getItem(localPlanKey(goalId)) || 'null')
+    if (!data || data.goal_id !== goalId || !Array.isArray(data.days)) return null
+    return data
+  } catch {
+    return null
+  }
+}
+
+function writeLocalPlan(goalId, data) {
+  try {
+    sessionStorage.setItem(localPlanKey(goalId), JSON.stringify(data))
+  } catch {
+    /* 浏览器配额不足时忽略，不影响打开页面 */
+  }
+}
+
 async function load() {
   // 目标尚未就绪（首次进入时 goals 列表还在异步加载）时不发请求，
   // 等 syncGoalSelection 设置好 currentGoalId 后 watch 会再次触发。
   if (!store.currentGoalId) return
-  loading.value = true
   error.value = ''
+  const cached = readLocalPlan(store.currentGoalId)
+  if (cached) {
+    plan.value = cached
+    currentDay.value = currentDay.value || 1
+    dayDetail.value = provisionalDay(currentDay.value || 1)
+    planReady.value = true
+    loading.value = false
+  } else {
+    const goal = currentGoal()
+    if (goal) {
+      plan.value = {
+        goal_id: goal.id,
+        exam_name: goal.exam_name,
+        exam_date: goal.exam_date,
+        daily_minutes: goal.daily_minutes,
+        days_left: goal.days_left,
+        stages: [],
+        days: [],
+        totals: { days: goal.days_left || 0, stages: 0, minutes: (goal.daily_minutes || 0) * (goal.days_left || 0), slots: 0 }
+      }
+      planReady.value = false
+      loading.value = false
+    } else {
+      loading.value = true
+    }
+  }
   try {
     plan.value = await api.examPrepPlan(store.currentGoalId)
-    currentDay.value = 1
-    await loadDay(1)
+    planReady.value = true
+    writeLocalPlan(store.currentGoalId, plan.value)
+    currentDay.value = currentDay.value || 1
+    // 先用方案里的课表占位，立刻出页；视频检索放到后台，不再卡 30 秒骨架
+    if (!dayDetail.value || dayDetail.value.day_index !== currentDay.value) {
+      dayDetail.value = provisionalDay(currentDay.value)
+    }
+    loading.value = false
+    loadDay(currentDay.value)
   } catch (e) {
-    error.value = e.message || '方案生成失败'
-    notify(error.value, true)
-  } finally {
+    if (!plan.value) {
+      error.value = e.message || '方案生成失败'
+      notify(error.value, true)
+    }
     loading.value = false
   }
 }
@@ -135,12 +239,30 @@ async function loadDay(index) {
   quiz.value = null
   quizResult.value = null
   quizAnswers.value = []
+  // 先用方案摘要占位，视频回来再替换，避免整页空白
+  const placeholder = provisionalDay(index)
+  if (placeholder) dayDetail.value = placeholder
   try {
-    dayDetail.value = await api.examPrepDay(store.currentGoalId, index)
+    const detail = await api.examPrepDay(store.currentGoalId, index)
+    if (currentDay.value !== index) return
+    dayDetail.value = detail
+    if (detail?.videos_pending) {
+      window.setTimeout(() => refreshDayVideos(index), 6000)
+    }
   } catch (e) {
-    notify(e.message || '读取课表失败', true)
+    if (!dayDetail.value) notify(e.message || '读取课表失败', true)
   } finally {
-    dayLoading.value = false
+    if (currentDay.value === index) dayLoading.value = false
+  }
+}
+
+async function refreshDayVideos(index) {
+  if (!store.currentGoalId || currentDay.value !== index) return
+  try {
+    const detail = await api.examPrepDay(store.currentGoalId, index, { skipCache: true })
+    if (currentDay.value === index && detail) dayDetail.value = detail
+  } catch {
+    /* 课表已经在，视频晚一点也不挡切换 */
   }
 }
 
@@ -204,12 +326,39 @@ function onCoverError(event, video) {
   event.target.src = video.cover || ''
 }
 
-async function startQuiz(kpIds) {
-  examBusy.value = true
+function slotPointIds(slot) {
+  const ids = []
+  const seen = new Set()
+  for (const id of slot?.kp_ids || []) {
+    if (id == null || seen.has(id)) continue
+    seen.add(id)
+    ids.push(id)
+  }
+  return ids
+}
+
+function quizHint(slot) {
+  const names = []
+  const seen = new Set()
+  for (const name of slot?.kp_names || []) {
+    if (!name || seen.has(name)) continue
+    seen.add(name)
+    names.push(name)
+  }
+  if (!names.length) return '按本节知识点出题'
+  return `按本节考点各出一题：${names.join('、')}`
+}
+
+async function startQuiz(slot) {
+  const kpIds = slotPointIds(slot)
+  if (!kpIds.length) {
+    notify('这一节还没有知识点', true)
+    return
+  }
+  quizSlot.value = slot.slot
   quizResult.value = null
   try {
-    const first = kpIds && kpIds.length ? kpIds[0] : null
-    const res = await api.generateQuiz(store.currentGoalId, { kp_id: first, kp_ids: kpIds, count: 4 })
+    const res = await api.generateQuiz(store.currentGoalId, { kp_ids: kpIds, count: kpIds.length })
     const questions = res?.questions || []
     if (!questions.length) {
       notify('题库暂未返回题目，请稍后重试', true)
@@ -224,7 +373,7 @@ async function startQuiz(kpIds) {
   } catch (e) {
     notify(e.message || '出题失败', true)
   } finally {
-    examBusy.value = false
+    quizSlot.value = ''
   }
 }
 
@@ -307,7 +456,7 @@ watch(() => store.currentGoalId, load, { immediate: true })
     还没有考试目标。请先到 <router-link class="link-btn" to="/goal">目标与资料</router-link> 创建目标。
   </div>
 
-  <div v-else-if="loading" class="empty">正在生成备考方案（阶段划分 + 每日课表）...</div>
+  <div v-else-if="loading && !plan" class="empty">正在生成备考方案（阶段划分 + 每日课表）...</div>
 
   <div v-else-if="error" class="empty">
     {{ error }}
@@ -317,14 +466,11 @@ watch(() => store.currentGoalId, load, { immediate: true })
   </div>
 
   <div v-else class="stack">
+    <RoundBoard place="attend" @change="onRound" />
     <!-- ===== 顶部：考试信息 + 阶段时间轴 ===== -->
     <div class="hero">
       <h1>备考方案 · {{ plan.exam_name }}</h1>
-      <p>
-        一整套从今天到考试的网课式计划：先按剩余天数切成阶段，再把每天拆成
-        <b>上午学新课 / 下午练题 / 晚上复盘</b> 三段，每段都挂上对应知识点、真实视频课程和随堂测，
-        每个阶段结束时还有一次模考。视频课来自 B 站等真实课程检索，按本课时知识点匹配；随堂测由题库即时出题。
-      </p>
+      <p>阶段课表：上午学新课 / 下午练题 / 晚上复盘，阶段末模考。</p>
       <div class="hero-meta">
         <div class="hero-meta-item">
           <strong>{{ plan.days_left }}</strong>
@@ -359,7 +505,8 @@ watch(() => store.currentGoalId, load, { immediate: true })
           <div class="card-sub">按剩余天数自动切分，每阶段一次模考</div>
         </div>
       </div>
-      <div class="ep-stages">
+      <div v-if="!planReady" class="small muted">正在排布阶段与每日课表…</div>
+      <div v-else class="ep-stages">
         <div
           v-for="stage in stages"
           :key="stage.id"
@@ -414,9 +561,10 @@ watch(() => store.currentGoalId, load, { immediate: true })
     </div>
 
     <!-- ===== 当天三段课 ===== -->
-    <div v-if="dayLoading" class="empty">正在加载课表与视频课程...</div>
+    <div v-if="dayLoading && !dayDetail" class="empty">正在加载课表与视频课程...</div>
 
     <template v-else-if="dayDetail">
+      <div v-if="dayLoading" class="small muted" style="margin: 0 0 8px">正在补全视频课程…</div>
       <div class="card ep-day-head">
         <div>
           <div class="card-title">第 {{ dayDetail.day_index }} 天 · {{ dayDetail.day_date }}</div>
@@ -431,7 +579,13 @@ watch(() => store.currentGoalId, load, { immediate: true })
       </div>
 
       <div class="ep-slots">
-        <div v-for="slot in dayDetail.slots" :key="slot.slot" class="card ep-slot">
+        <div v-if="roundPoint && !orderedSlots.some(slotIsRound)" class="card ep-slot is-round">
+          <div class="ep-round-flag">这一轮就学这节</div>
+          <div class="ep-slot-title">{{ roundPoint }}</div>
+          <div class="ep-slot-focus">今天的任务对着这一处。下面的时段仍按阶段排，这一节优先。</div>
+        </div>
+        <div v-for="slot in orderedSlots" :key="slot.slot" class="card ep-slot" :class="{ 'is-round': slotIsRound(slot) }">
+          <div v-if="slotIsRound(slot)" class="ep-round-flag">这一轮就学这节</div>
           <div class="ep-slot-head">
             <div class="ep-slot-when">
               <span class="ep-slot-icon">{{ slot.icon }}</span>
@@ -498,7 +652,7 @@ watch(() => store.currentGoalId, load, { immediate: true })
               </span>
             </div>
             <div v-if="!slot.video || !slot.video.available" class="ep-video-empty">
-              {{ (slot.video && slot.video.detail) || '该时段暂未检索到匹配课程' }}
+              {{ publicCopy(slot.video && slot.video.detail, '这一时段先按知识点学习') }}
               <span v-if="slot.video && slot.video.query && slot.video.query.length" class="small muted">（检索词：{{ slot.video.query.slice(0, 3).join('、') }}）</span>
             </div>
             <div v-else class="ep-videos">
@@ -536,13 +690,11 @@ watch(() => store.currentGoalId, load, { immediate: true })
           <div class="ep-block">
             <div class="ep-block-title">随堂测</div>
             <div class="row-between">
-              <span class="small muted">
-                {{ slot.role === 'new' ? '看完视频做 4 题，确认真的懂了' : slot.role === 'practice' ? '本节重点练 4 题，错的当场进错题本' : '用随堂测检查今天是否真的记住' }}
-              </span>
+              <span class="small muted">{{ quizHint(slot) }}</span>
               <div class="row-between" style="gap: 8px">
                 <router-link class="btn btn-sm btn-ghost" to="/today?tab=voice&mode=shadow&from=exam">口语跟读</router-link>
-                <button class="btn btn-sm" :disabled="examBusy" @click="startQuiz(slot.kp_ids)">
-                  {{ examBusy ? '出题中...' : '开始出题' }}
+                <button class="btn btn-sm" :disabled="quizSlot === slot.slot" @click="startQuiz(slot)">
+                  {{ quizSlot === slot.slot ? '出题中...' : '开始出题' }}
                 </button>
               </div>
             </div>
@@ -782,9 +934,19 @@ watch(() => store.currentGoalId, load, { immediate: true })
 }
 
 .ep-slot {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+.ep-slot.is-round {
+  outline: 2px solid var(--accent);
+}
+.ep-round-flag {
+  margin-bottom: 8px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
 }
 
 .ep-slot-head {

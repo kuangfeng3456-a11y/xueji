@@ -329,10 +329,13 @@ def seed() -> None:
         db.flush()
 
         today = date.today()
+        # 对齐近期已公告/惯例的 CET-4 笔试日，避免演示账号长期卡在 today+45
+        cet_candidates = [date(2026, 12, 12), date(2027, 6, 12), date(2027, 12, 11)]
+        cet_date = next((day for day in cet_candidates if day >= today), today + timedelta(days=45))
         goal = Goal(
             user_id=user.id,
             exam_name="大学英语四级（CET-4）",
-            exam_date=today + timedelta(days=45),
+            exam_date=cet_date,
             daily_minutes=90,
         )
         db.add(goal)

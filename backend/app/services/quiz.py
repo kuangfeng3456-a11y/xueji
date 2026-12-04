@@ -26,7 +26,15 @@ from .learning_events import record_event
 from .mastery_service import apply_answer
 from .planner import replan
 from .rules import MISTAKE_CATEGORIES, classify_mistake
-from . import item_policy, quiz_material, question_bank, tiku_bank
+from . import (
+    item_policy,
+    quiz_align,
+    quiz_material,
+    question_bank,
+    tiku_bank,
+    translation_quiz,
+    writing_quiz,
+)
 from .validator import validate_enum
 
 # --------------------------------------------------------------------------
@@ -213,6 +221,7 @@ def _parse_llm_items(
     limit: int,
     source: str = question_bank.SOURCE_ONLINE,
     material: Optional[Dict] = None,
+    option_span: Tuple[int, int] = (4, 4),
 ) -> List[dict]:
     """把模型输出转成题目结构，并按学科策略丢弃中文题干 / 元问题。"""
     point_names = [point.name for point in points]
@@ -227,24 +236,34 @@ def _parse_llm_items(
         if not isinstance(raw_question, str):
             continue
         question = raw_question.strip()
-        if not question or not isinstance(options, list) or len(options) != 4:
+        low, high = option_span
+        if not question or not isinstance(options, list) or not low <= len(options) <= high:
             continue
-        if not isinstance(answer_index, int) or isinstance(answer_index, bool) or not 0 <= answer_index < 4:
+        if not isinstance(answer_index, int) or isinstance(answer_index, bool) or not 0 <= answer_index < len(options):
             continue
         if not all(isinstance(option, str) and option.strip() for option in options):
             continue
         option_texts = [option.strip()[:120] for option in options]
-        if len({option.casefold() for option in option_texts}) != 4:
+        if len({option.casefold() for option in option_texts}) != len(option_texts):
             continue
         point = name_map.get(str(item.get("kp_name", "")).strip())
         if point is None:
             point = points[len(questions) % len(points)]
         # 学科策略：语言跟着知识点走（数学中文、英语类英文），并拦截元问题
-        if item_policy.item_issues(question, option_texts, exam_name, point_names, kp_name=point.name):
+        policy_issues = item_policy.item_issues(
+            question, option_texts, exam_name, point_names, kp_name=point.name
+        )
+        material_kind = (material or {}).get("kind")
+        if material_kind in {"cloze", "matching"}:
+            policy_issues = [issue for issue in policy_issues if "选项数量必须为 4" not in issue]
+        if material_kind == "matching":
+            policy_issues = [issue for issue in policy_issues if "选项" not in issue or "元问题" in issue]
+        if policy_issues:
             continue
         raw_reasons = item.get("option_reasons")
         # 缺省错因同样来自确定性映射，不依赖随机数
         default_causes = _assign_causes(point.name, len(option_texts))
+        n_opt = len(option_texts)
         # 难度：模型标了 1-4 就用模型的；没标则按题序递增兜底（天然形成递进）
         raw_diff = item.get("difficulty")
         difficulty = (
@@ -260,7 +279,7 @@ def _parse_llm_items(
             else []
         )
         raw_causes = item.get("distractor_causes")
-        if not isinstance(raw_causes, list) or len(raw_causes) != 4:
+        if not isinstance(raw_causes, list) or len(raw_causes) != n_opt:
             raw_causes = item.get("distractor_cause")
         option_causes: List[Optional[str]] = []
         for pos, _option_text in enumerate(option_texts):
@@ -268,7 +287,7 @@ def _parse_llm_items(
                 option_causes.append(None)
                 continue
             fallback = default_causes[pos]
-            if isinstance(raw_causes, list) and len(raw_causes) == 4:
+            if isinstance(raw_causes, list) and len(raw_causes) == n_opt:
                 cause, _repaired = normalize_distractor_cause(raw_causes[pos], fallback)
             else:
                 cause = fallback
@@ -277,8 +296,8 @@ def _parse_llm_items(
             continue
         option_reasons = (
             [str(reason)[:100] for reason in raw_reasons]
-            if isinstance(raw_reasons, list) and len(raw_reasons) == 4
-            else ["" if pos == answer_index else "概念或方法混淆" for pos in range(4)]
+            if isinstance(raw_reasons, list) and len(raw_reasons) == n_opt
+            else ["" if pos == answer_index else "概念或方法混淆" for pos in range(n_opt)]
         )
         option_reasons = [
             reason
@@ -298,6 +317,8 @@ def _parse_llm_items(
                 "option_reasons": option_reasons,
                 "distractor_causes": option_causes,
                 "source": source,
+                # 材料题/单选题一律 choice，避免模型误标成 writing 导致前端变文本框
+                "format": "choice",
             }
         )
         if material:
@@ -381,8 +402,17 @@ async def _llm_material_set(
             ]
         )
         material["id"] = hashlib.md5(seed_text.encode("utf-8")).hexdigest()[:8]
-        parsed = _parse_llm_items(raw_items, points, exam_name, need, material=material)
-        items.extend(parsed)
+        span = {"cloze": (6, 16), "matching": (4, 12)}.get(kind, (4, 4))
+        parsed = _parse_llm_items(raw_items, points, exam_name, need, material=material, option_span=span)
+        # 对齐门：没通过四选一 / 篇章 grounding 的题直接丢掉
+        kept = []
+        for item in parsed:
+            point_name = str(item.get("kp_name") or (points[0].name if points else ""))
+            issue = quiz_align.alignment_issue(point_name, item)
+            if issue:
+                continue
+            kept.append(item)
+        items.extend(kept)
 
         # 同一份材料下题量不足：继续基于它出缺的题，避免换材料打断阅读/听力语境
         if parsed and len(items) < count:
@@ -403,10 +433,14 @@ async def _llm_material_set(
                     exam_name,
                     count - len(items),
                     material=material,
+                    option_span={"cloze": (6, 16), "matching": (4, 12)}.get(kind, (4, 4)),
                 )
                 seen_questions = {item["question"].casefold() for item in items}
                 for item in extra:
                     if item["question"].casefold() in seen_questions:
+                        continue
+                    point_name = str(item.get("kp_name") or (points[0].name if points else ""))
+                    if quiz_align.alignment_issue(point_name, item):
                         continue
                     items.append(item)
 
@@ -771,7 +805,7 @@ def _publish_quiz(
         view = {
             "index": index,
             "question": item["question"],
-            "options": item["options"],
+            "options": item.get("options") or [],
             # 难度标签（1-4）：只标梯度、不泄漏答案
             "difficulty": item.get("difficulty"),
             # 与 options 等长；正确项为 null，干扰项为四类错因之一。
@@ -780,6 +814,11 @@ def _publish_quiz(
             "kp_id": item.get("kp_id"),
             "kp_name": item.get("kp_name"),
             "source": item.get("source") or question_bank.SOURCE_LOCAL,
+            "format": item.get("format") or "choice",
+            "hint": item.get("hint") or "",
+            "min_words": item.get("min_words"),
+            # 翻译题展示中文原句；参考译文只在服务端批改时使用，不提前泄漏
+            "source_text": item.get("source_text") or "",
         }
         material = item.get("material")
         if material:
@@ -787,6 +826,274 @@ def _publish_quiz(
             view["material"] = quiz_material.public_material(material)
         public.append(view)
     return {"quiz_id": quiz_id, "engine": engine, "questions": public}
+
+
+async def _writing_from_model(points: List[KnowledgePoint], count: int) -> List[dict]:
+    """让模型按考点写写作任务，验收不过就带着原因重写一次。"""
+    point = points[0]
+    system = (
+        "你是大学英语四级写作命题老师。只输出 JSON："
+        '{"questions":[{"question":"英文写作任务","hint":"一句中文提示","min_words":80,'
+        '"kp_name":"知识点名称"}]}。'
+        "每道题都要求学生自己写英文，禁止选择题，禁止 Which sentence。"
+        + quiz_align.contract(point.name)
+    )
+    prompt = (
+        f"知识点：{point.name}。出 {count} 道不同的写作任务，"
+        "难度从短句到完整段落递增。kp_name 必须是这个知识点。"
+    )
+    accepted: List[dict] = []
+    for attempt in range(2):
+        ask = prompt
+        if attempt == 1:
+            ask += "\n上一稿不合格：仍像选择题或没有要求学生动笔。请全部改成 Write/Rewrite 任务。"
+        data = await llm.chat_json(system, ask, max_tokens=1200)
+        raw = data.get("questions") if isinstance(data, dict) else None
+        if not isinstance(raw, list):
+            continue
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            question = str(item.get("question") or "").strip()
+            built = {
+                "question": question,
+                "options": [],
+                "answer_index": -1,
+                "explanation": str(item.get("hint") or "")[:200],
+                "option_reasons": [],
+                "distractor_causes": [],
+                "kp_name": point.name,
+                "kp_id": point.id,
+                "source": question_bank.SOURCE_ONLINE,
+                "format": "writing",
+                "hint": str(item.get("hint") or "")[:200],
+                "min_words": int(item["min_words"]) if isinstance(item.get("min_words"), int) else 60,
+                "difficulty": min(4, len(accepted) + 2),
+            }
+            if quiz_align.alignment_issue(point.name, built):
+                continue
+            if any(built["question"] == old["question"] for old in accepted):
+                continue
+            accepted.append(built)
+            if len(accepted) >= count:
+                return accepted[:count]
+    if len(accepted) < count:
+        raise ValueError(f"「{point.name}」的写作题未通过对齐检查，已拒绝发出。请再试一次。")
+    return accepted[:count]
+
+
+async def _translation_from_model(points: List[KnowledgePoint], count: int) -> List[dict]:
+    """中译英开放作答：模型出中文原句 + 参考译文，验收不过重写。"""
+    point = points[0]
+    system = (
+        "你是大学英语四级翻译命题老师。只输出 JSON："
+        '{"questions":[{"source_text":"完整中文原句","reference_translation":"英文参考译文",'
+        '"hint":"一句中文提示","min_words":6,"kp_name":"知识点名称"}]}。'
+        "每道题必须是中译英开放作答：禁止选项、禁止 Which sentence is the best translation。"
+        "source_text 必须是完整中文句子或短段；reference_translation 必须是通顺英文。"
+        "中国文化类原句要含具体节日、历史或艺术内容。"
+        + quiz_align.contract(point.name)
+    )
+    prompt = (
+        f"知识点：{point.name}。出 {count} 道不同的中译英练习，"
+        "难度从日常短句到含从句/固定搭配的句子递增。kp_name 必须是这个知识点。"
+    )
+    accepted: List[dict] = []
+    for attempt in range(2):
+        ask = prompt
+        if attempt == 1:
+            ask += (
+                "\n上一稿不合格：仍是选择题或没有中文原句。"
+                "请全部改成开放作答：只给 source_text 与 reference_translation。"
+            )
+        data = await llm.chat_json(system, ask, max_tokens=1400)
+        raw = data.get("questions") if isinstance(data, dict) else None
+        if not isinstance(raw, list):
+            continue
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            source_text = str(item.get("source_text") or "").strip()
+            reference = str(item.get("reference_translation") or "").strip()
+            if not source_text or not reference:
+                continue
+            topic = point.name
+            built = {
+                "question": (
+                    f"Translate the following Chinese sentence into English:\n{source_text}"
+                ),
+                "source_text": source_text,
+                "reference_translation": reference,
+                "options": [],
+                "answer_index": -1,
+                "explanation": str(item.get("hint") or "")[:200],
+                "option_reasons": [],
+                "distractor_causes": [],
+                "kp_name": point.name,
+                "kp_id": point.id,
+                "source": question_bank.SOURCE_ONLINE,
+                "format": "translation",
+                "hint": str(item.get("hint") or "")[:200],
+                "min_words": int(item["min_words"]) if isinstance(item.get("min_words"), int) else 6,
+                "focus": "zh_en_translation",
+                "difficulty": min(4, len(accepted) + 2),
+            }
+            if quiz_align.alignment_issue(point.name, built):
+                continue
+            if any(built["source_text"] == old.get("source_text") for old in accepted):
+                continue
+            accepted.append(built)
+            if len(accepted) >= count:
+                return accepted[:count]
+    # 模型两轮仍不够：用本地句库补齐，仍保持开放作答格式
+    if len(accepted) < count:
+        fallback = translation_quiz.build_translation_questions([point], count - len(accepted))
+        for item in fallback:
+            if any(item["source_text"] == old.get("source_text") for old in accepted):
+                continue
+            accepted.append(item)
+            if len(accepted) >= count:
+                break
+    if not accepted:
+        raise ValueError(f"「{point.name}」的翻译题未通过对齐检查，已拒绝发出。请再试一次。")
+    return accepted[:count]
+
+
+async def _choice_from_model(
+    points: List[KnowledgePoint], goal: Goal, count: int
+) -> List[dict]:
+    """单考点选择题：提示词带题型合同，解析后丢掉对不上的题并重试。"""
+    point = points[0]
+    exam_name = goal.exam_name
+    policy = item_policy.subject_policy(exam_name, [point.name])
+    system = (
+        "你是出题老师，只为给定知识点出单选题。输出 JSON："
+        '{"questions":[{"question":"题干","options":["A","B","C","D"],'
+        '"answer_index":0,"difficulty":2,"explanation":"中文解析不超过80字",'
+        '"kp_name":"知识点名称",'
+        '"option_reasons":["","典型误解","典型误解","典型误解"],'
+        '"distractor_causes":[null,"concept","method","careless"]}]}。'
+        "恰好 4 个选项、一个正确答案。kp_name 必须等于给定知识点，不能改考别的模块。"
+        + quiz_align.contract(point.name)
+    )
+    prompt = f"知识点：{point.name}。生成 {count} 道题。\n{policy}"
+    accepted: List[dict] = []
+    seen: set = set()
+    feedback = ""
+    for _attempt in range(2):
+        ask = prompt if not feedback else prompt + "\n上一稿被退回，原因：" + feedback + "\n请只重写不合格的部分。"
+        data = await llm.chat_json(system, ask)
+        raw = data.get("questions") if isinstance(data, dict) else None
+        if not isinstance(raw, list):
+            feedback = "没有返回 questions 数组"
+            continue
+        parsed = _parse_llm_items(raw, [point], exam_name, count)
+        reasons = []
+        for item in parsed:
+            item["kp_name"] = point.name
+            item["kp_id"] = point.id
+            issue = quiz_align.alignment_issue(point.name, item)
+            if issue:
+                reasons.append(issue + "：" + item["question"][:80])
+                continue
+            key = item["question"].casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            accepted.append(item)
+        if len(accepted) >= count:
+            return accepted[:count]
+        feedback = "；".join(reasons) or "题目与知识点不一致"
+    if not accepted:
+        raise ValueError(f"「{point.name}」的题目与考点不一致，已拒绝使用其他题库。请再试一次。")
+    return accepted[:count]
+
+
+async def _model_aligned_quiz(
+    selected: List[KnowledgePoint],
+    all_points: List[KnowledgePoint],
+    count: int,
+    goal: Goal,
+) -> List[dict]:
+    """模型出题 + 对齐验收。数量不够或题型不对就报错，不退回内置题库。"""
+    names = [point.name for point in selected]
+    if all(quiz_align.kind_of(name) == "writing" for name in names):
+        # 多个写作考点时按题量分到各点，避免全写成同一个任务
+        per = max(1, count // max(1, len(selected)))
+        batches = await asyncio.gather(
+            *(_writing_from_model([point], per if len(selected) > 1 else count) for point in selected)
+        )
+        merged: List[dict] = []
+        for batch in batches:
+            merged.extend(batch)
+        return merged[:count]
+
+    if all(quiz_align.kind_of(name) == "translation" for name in names):
+        per = max(1, count // max(1, len(selected)))
+        batches = await asyncio.gather(
+            *(
+                _translation_from_model([point], per if len(selected) > 1 else count)
+                for point in selected
+            )
+        )
+        merged: List[dict] = []
+        for batch in batches:
+            merged.extend(batch)
+        return merged[:count]
+
+    kind = None if len(selected) != 1 else quiz_align.kind_of(selected[0].name)
+    material_of = {
+        "listening": "listening",
+        "careful": "passage",
+        "reading": "passage",
+        "cloze": "cloze",
+        "matching": "matching",
+    }
+    # 材料题必须带对应材料，禁止退化成无材料单句选择或错题型
+    if kind in material_of:
+        material_kind = material_of[kind]
+        want = max(2, count)
+        label = {
+            "listening": "听力",
+            "cloze": "选词填空",
+            "matching": "长篇阅读",
+        }.get(kind, "仔细阅读")
+        items = await _llm_material_set(selected, all_points, want, goal, material_kind)
+        issues = [quiz_align.alignment_issue(selected[0].name, item) for item in items]
+        if not items or any(issues):
+            items = await _llm_material_set(selected, all_points, want, goal, material_kind)
+            issues = [quiz_align.alignment_issue(selected[0].name, item) for item in items]
+        if not items or any(issues):
+            raise ValueError(f"「{selected[0].name}」没有生成合格的{label}。请再试一次。")
+        for item in items:
+            item["kp_name"] = selected[0].name
+            item["kp_id"] = selected[0].id
+            item["source"] = question_bank.SOURCE_ONLINE
+            item["format"] = "choice"
+        return items[:count]
+
+    async def _one_point(point: KnowledgePoint, n: int) -> List[dict]:
+        point_kind = quiz_align.kind_of(point.name)
+        if point_kind == "writing":
+            return await _writing_from_model([point], n)
+        if point_kind == "translation":
+            return await _translation_from_model([point], n)
+        if point_kind in material_of:
+            return await _model_aligned_quiz([point], all_points, n, goal)
+        return await _choice_from_model([point], goal, n)
+
+    if len(selected) == 1:
+        return await _one_point(selected[0], count)
+
+    # 一次选了多个考点：逐点出题，避免模型把题都堆到第一个知识点
+    per = max(1, count // max(1, len(selected)))
+    batches = await asyncio.gather(*(_one_point(point, per) for point in selected))
+    merged = []
+    for batch in batches:
+        merged.extend(batch)
+    if len(merged) < min(count, len(selected)):
+        raise ValueError("有的知识点没有生成对得上的题目，已整组拒绝。请再试一次。")
+    return merged[:count]
 
 
 async def generate_quiz(
@@ -806,14 +1113,22 @@ async def generate_quiz(
     mastery_map = {row.kp_id: row.value for row in rows}
 
     is_parent = False
+    one_each = False
     parent_point: Optional[KnowledgePoint] = None
     if kp_id is not None:
         parent_point = next((point for point in all_points if point.id == kp_id), None)
     if kp_ids:
-        # 阶段考试：按指定知识点集合出卷。题目数少于考点数时，
-        # 优先考掌握度最低的考点（先补最薄弱的），而不是按顺序取前几个。
-        wanted = set(kp_ids)
-        selected = [point for point in leaves if point.id in wanted]
+        # 随堂测 / 阶段考试：只考指定知识点。题目数不少于考点数时，每个考点各出一题；
+        # 题目数更少时，优先考掌握度最低的考点。
+        wanted = []
+        seen_ids = set()
+        for raw_id in kp_ids:
+            if raw_id in seen_ids:
+                continue
+            seen_ids.add(raw_id)
+            wanted.append(raw_id)
+        by_id = {point.id: point for point in leaves}
+        selected = [by_id[item] for item in wanted if item in by_id]
         if not selected:
             raise ValueError("所选知识点不存在")
         if count < len(selected):
@@ -821,6 +1136,9 @@ async def generate_quiz(
                 selected,
                 key=lambda point: (mastery_map.get(point.id, 0.0), -point.weight),
             )[:count]
+        else:
+            count = len(selected)
+            one_each = True
     elif kp_id is not None:
         children = [point for point in leaves if point.parent_id == kp_id]
         # 父模块自身就是题库知识点时（高等数学 / 线性代数 / 阅读 / 听力），
@@ -851,6 +1169,26 @@ async def generate_quiz(
         )[:count]
     if not selected:
         raise ValueError("没有可用知识点")
+
+    # 无模型时：翻译 / 写作仍用开放作答本地题，绝不退化成四选一冒充。
+    names = [point.name for point in selected]
+    if not llm.available and all(quiz_align.kind_of(name) == "translation" for name in names):
+        questions = translation_quiz.build_translation_questions(selected, count)
+        return _publish_quiz(user, goal, questions, "translation")
+    if not llm.available and all(quiz_align.kind_of(name) == "writing" for name in names):
+        questions = writing_quiz.build_writing_questions(selected, count)
+        return _publish_quiz(user, goal, questions, "writing")
+
+    # 模型可用时只走模型，并用题型合同验收。对不上就报错，不退回内置题库。
+    if llm.available:
+        questions = await _model_aligned_quiz(selected, all_points, count, goal)
+        if questions and all(item.get("format") == "writing" for item in questions):
+            engine = "writing"
+        elif questions and all(item.get("format") == "translation" for item in questions):
+            engine = "translation"
+        else:
+            engine = "llm"
+        return _publish_quiz(user, goal, questions, engine)
 
     # 出题顺序：在线题库 / 模型（命中缓存即秒回）→ 内置题库 → 规则题库。
     # 内置题库只作兜底，避免同一批手写题被反复当成真题发放。
@@ -884,12 +1222,20 @@ async def generate_quiz(
             if material_items:
                 return _publish_quiz(user, goal, material_items, "llm")
 
+    def locally_covered(point: KnowledgePoint) -> bool:
+        # 内置题已经够这一次的题量时，不再阻塞等模型。
+        # 写作这类考点以前会先空等在线生成，超时才退回内置题，所以又慢又像串题。
+        bank = question_bank.bank_of(point.name, lang_of.get(point.id))
+        return int(bank.get("size") or 0) >= max(1, per_point)
+
     live_enabled = settings.QUIZ_LIVE_FIRST and (
         llm.available or bool(settings.QUESTION_BANK_API_URL) or tiku_bank.configured()
     )
     if live_enabled:
         cold_points = [
-            point for point in selected if not cached_bank(goal.id, point.name, per_point)
+            point
+            for point in selected
+            if not locally_covered(point) and not cached_bank(goal.id, point.name, per_point)
         ]
         if cold_points:
             # 每个知识点多备 1 题进缓存，后续轮换才不会每次都是同一道
@@ -905,6 +1251,8 @@ async def generate_quiz(
                 # 在线来源超时或不可用：不阻塞，直接走内置题库兜底
                 pass
         for point in selected:
+            if locally_covered(point):
+                continue
             need = min(per_point, count - len(bank_questions))
             if need <= 0:
                 break
@@ -993,8 +1341,8 @@ async def generate_quiz(
             if len(bank_questions) >= count:
                 break
 
-    # 题库题量小于题目数时，用同一模块的其他题库补齐（仍是同科题目，不跨学科）
-    if len(bank_questions) < count:
+    # 按指定知识点各出一题时，不用其他考点的题来凑数
+    if len(bank_questions) < count and not one_each:
         for item in _module_extras(
             selected, count - len(bank_questions), seen, lang_of
         ):
@@ -1069,8 +1417,8 @@ async def generate_quiz(
     return _publish_quiz(user, goal, questions, engine)
 
 
-def grade_quiz(
-    db: Session, user: User, goal: Goal, quiz_id: str, answers: List[int]
+async def grade_quiz(
+    db: Session, user: User, goal: Goal, quiz_id: str, answers: List
 ) -> Dict:
     key = f"quiz:{user.id}:{quiz_id}"
     payload = cache.get_json(key)
@@ -1083,17 +1431,73 @@ def grade_quiz(
 
     correct_count = 0
     wrong = []
+    open_scores: List[int] = []
     for index, question in enumerate(questions):
         chosen = answers[index] if index < len(answers) else -1
-        options = question["options"]
-        correct_index = question["answer_index"]
         point = db.get(KnowledgePoint, question["kp_id"]) if question.get("kp_id") else None
+        open_format = question.get("format") in {"writing", "translation"}
+        if open_format:
+            if question.get("format") == "translation":
+                graded = await translation_quiz.grade_translation_answer(
+                    question, str(chosen if chosen is not None else "")
+                )
+                attribution = "translation"
+            else:
+                graded = await writing_quiz.grade_writing_answer(
+                    question, str(chosen if chosen is not None else "")
+                )
+                attribution = "writing"
+            open_scores.append(int(graded.get("score") or 0))
+            if graded.get("passed"):
+                correct_count += 1
+                if point:
+                    apply_answer(db, user.id, point, correct=True)
+                continue
+            if point:
+                apply_answer(db, user.id, point, correct=False)
+                db.add(
+                    Mistake(
+                        user_id=user.id,
+                        goal_id=goal.id,
+                        kp_id=point.id,
+                        question=question["question"],
+                        user_answer=graded["chosen"],
+                        correct_answer=graded["correct"],
+                        category=graded["category"],
+                        category_label=graded["category_label"],
+                        suggestion=graded["explanation"],
+                        source="quiz",
+                    )
+                )
+            wrong.append(
+                {
+                    "index": index,
+                    "question": question["question"],
+                    "options": [],
+                    "chosen": graded["chosen"],
+                    "correct": graded["correct"],
+                    "explanation": graded["explanation"],
+                    "solution_steps": [],
+                    "difficulty": question.get("difficulty"),
+                    "kp_id": point.id if point else question.get("kp_id"),
+                    "kp_name": question.get("kp_name"),
+                    "category": graded["category"],
+                    "category_label": graded["category_label"],
+                    "misconception": graded.get("misconception") or "",
+                    "distractor_cause": "",
+                    "attribution": attribution,
+                    "dimensions": graded.get("dimensions") or {},
+                }
+            )
+            continue
+        options = question.get("options") or []
+        correct_index = question["answer_index"]
         if chosen == correct_index:
             correct_count += 1
             if point:
                 apply_answer(db, user.id, point, correct=True)
             continue
-        chosen_text = options[chosen] if 0 <= chosen < len(options) else "未作答"
+        chosen_text = options[chosen] if isinstance(chosen, int) and 0 <= chosen < len(options) else "未作答"
         correct_text = options[correct_index]
         # B2：优先使用选项绑定的错因，做到"做错即诊断"，无需事后二次归因
         causes = question.get("distractor_causes") or []
@@ -1170,7 +1574,10 @@ def grade_quiz(
     cache.delete(key)
 
     total = len(questions)
-    score = round(correct_count / total * 100) if total else 0
+    if open_scores and len(open_scores) == total:
+        score = round(sum(open_scores) / total) if total else 0
+    else:
+        score = round(correct_count / total * 100) if total else 0
     db.add(
         QuizAttempt(
             quiz_id=quiz_id,
@@ -1197,6 +1604,24 @@ def grade_quiz(
         },
     )
     db.commit()
+    try:
+        from .practice import record_quiz_items
+
+        wrong_ids = {item.get("kp_id") for item in wrong if item.get("kp_id")}
+        by_kp = {}
+        for question in questions:
+            kp_id = question.get("kp_id")
+            if not kp_id:
+                continue
+            if kp_id in wrong_ids:
+                by_kp[kp_id] = False
+            else:
+                by_kp[kp_id] = True if kp_id not in by_kp else by_kp[kp_id]
+        practice_items = [{"kp_id": kp_id, "correct": correct} for kp_id, correct in by_kp.items()]
+        if practice_items:
+            record_quiz_items(db, user, goal, practice_items)
+    except Exception:
+        db.rollback()
     # 交卷后才放出材料原文：听力题在此之前只给音频脚本，不给可读文本
     materials = []
     seen_material = set()

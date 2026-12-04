@@ -1,11 +1,12 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { api } from '../api'
+import { api, peek } from '../api'
 import { store, notify } from '../store'
 import { confirmAction } from '../confirm'
 import DetailModal from '../components/DetailModal.vue'
 
-const profiles = ref([])
+const _buddies = peek('/buddies')
+const profiles = ref(Array.isArray(_buddies) ? _buddies : [])
 const detail = ref(null)
 
 function openFriend(friend) {
@@ -23,7 +24,7 @@ function openFriend(friend) {
     linkText: '去班级看板'
   }
 }
-const loading = ref(true)
+const loading = ref(!profiles.value.length)
 const keyword = ref('')
 const searchResults = ref([])
 const searching = ref(false)
@@ -35,11 +36,17 @@ const friends = computed(() => profiles.value.filter((item) => !item.is_me))
 const myRank = computed(() => profiles.value.findIndex((item) => item.is_me) + 1)
 
 async function load() {
-  loading.value = true
+  const cached = peek('/buddies')
+  if (Array.isArray(cached) && cached.length) {
+    profiles.value = cached
+    loading.value = false
+  } else if (!profiles.value.length) {
+    loading.value = true
+  }
   try {
     profiles.value = await api.buddies()
   } catch (e) {
-    notify(e.message, true)
+    if (!profiles.value.length) notify(e.message, true)
   } finally {
     loading.value = false
   }
@@ -128,7 +135,7 @@ const buddyStats = computed(() => ({
       </div>
     </div>
 
-    <div v-if="loading" class="empty">正在加载搭子排行...</div>
+    <div v-if="loading && !profiles.length" class="empty">正在加载搭子排行...</div>
 
     <div v-else class="split">
       <div class="stack">

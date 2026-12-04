@@ -1,14 +1,16 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api } from '../api'
+import { api, peek } from '../api'
 import { store, notify } from '../store'
 import VocabLab from '../components/VocabLab.vue'
 
 const router = useRouter()
 const route = useRoute()
-const packages = ref([])
-const loading = ref(true)
+const packagePath = () => `/skill-packages${store.currentGoalId ? `?goal_id=${store.currentGoalId}` : ''}`
+const _packages = peek(packagePath())
+const packages = ref(Array.isArray(_packages) ? _packages : [])
+const loading = ref(!packages.value.length)
 const applying = ref('')
 const marking = ref(false)
 const filterTag = ref('')
@@ -57,13 +59,13 @@ const totalPoints = computed(() =>
 
 const allTags = computed(() => {
   const tags = new Set()
-  packages.value.forEach((item) => item.tags.forEach((tag) => tags.add(tag)))
+  packages.value.forEach((item) => (item.tags || []).forEach((tag) => tags.add(tag)))
   return [...tags]
 })
 
 const visiblePackages = computed(() => {
   if (!filterTag.value) return packages.value
-  return packages.value.filter((item) => item.tags.includes(filterTag.value))
+  return packages.value.filter((item) => (item.tags || []).includes(filterTag.value))
 })
 
 const recommendation = computed(() => {
@@ -82,11 +84,17 @@ const recommendation = computed(() => {
 })
 
 async function load() {
-  loading.value = true
+  const cached = peek(packagePath())
+  if (Array.isArray(cached) && cached.length) {
+    packages.value = cached
+    loading.value = false
+  } else if (!packages.value.length) {
+    loading.value = true
+  }
   try {
     packages.value = await api.skillPackages(store.currentGoalId || 0)
   } catch (e) {
-    notify(e.message, true)
+    if (!packages.value.length) notify(e.message, true)
   } finally {
     loading.value = false
   }
@@ -443,7 +451,7 @@ const marketStats = computed(() => ({
       <span class="small muted">点击卡片展开全部知识点，点击知识点查看掌握度与操作</span>
     </div>
 
-    <div v-if="loading" class="empty">正在加载学科包...</div>
+    <div v-if="loading && !packages.length" class="empty">正在加载学科包...</div>
 
     <div v-else class="market-grid">
       <div

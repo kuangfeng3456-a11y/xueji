@@ -1,12 +1,16 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
-import { api } from '../api'
+import { useRoute, useRouter } from 'vue-router'
+import { api, peek } from '../api'
 import { store, notify } from '../store'
+import { busyLabel, createBusy } from '../interaction'
 import AppSelect from '../components/AppSelect.vue'
 import VocabLab from '../components/VocabLab.vue'
 import QuizMaterial from '../components/QuizMaterial.vue'
+import EmptyGuide from '../components/EmptyGuide.vue'
+import RoundBoard from '../components/RoundBoard.vue'
 
+const route = useRoute()
 const router = useRouter()
 const causeOptions = [
   { key: 'concept', label: '概念不清' },
@@ -31,14 +35,18 @@ async function keepCard(item) {
     notify(e.message, true)
   }
 }
-const points = ref([])
+const pointsPath = () => (store.currentGoalId ? `/goals/${store.currentGoalId}/knowledge-points` : '')
+const _points = pointsPath() ? peek(pointsPath()) : null
+const points = ref(Array.isArray(_points) ? _points : [])
 const kpId = ref('')
 const count = ref(3)
 const quiz = ref(null)
 const answers = ref([])
 const result = ref(null)
-const generating = ref(false)
-const submitting = ref(false)
+const generateBusy = createBusy()
+const generating = generateBusy.pending
+const submitBusy = createBusy()
+const submitting = submitBusy.pending
 const showHistory = ref(false)
 const history = ref([])
 const historySummary = ref({
@@ -88,20 +96,41 @@ const materialOrder = computed(() => {
 
 const engineLabel = computed(() => {
   const engine = quiz.value?.engine || result.value?.engine
-  if (engine === 'tiku') return '题库出题（按考点取题）'
-  if (engine === 'tiku+bank') return '题库出题 + 内置题库补题'
-  if (engine === 'tiku+llm') return '题库出题 + 模型补题'
-  if (engine === 'tiku+external') return '题库出题 + 外部题库补题'
-  if (engine === 'external') return '外部题库'
-  if (engine === 'external+llm') return '外部题库 + 模型补题'
-  if (engine === 'bank+external') return '内置题库 + 外部题库'
-  if (engine === 'llm') return '智能出题'
-  if (engine === 'bank+llm') return '模型出题 + 内置题库补题'
-  if (engine === 'bank') return '内置题库出题'
+  if (!engine) return '系统出题'
+  if (engine === 'writing') return '写作练习'
+  if (engine === 'translation') return '翻译练习'
+  if (String(engine).includes('tiku') || String(engine).includes('bank') || engine === 'external') {
+    return '题库出题'
+  }
+  if (String(engine).includes('llm')) return '智能出题'
   return '系统出题'
 })
 
-const answeredCount = computed(() => answers.value.filter((item) => item >= 0).length)
+const isWritingQuiz = computed(() =>
+  Boolean(quiz.value?.questions?.some((item) => item.format === 'writing'))
+)
+const isTranslationQuiz = computed(() =>
+  Boolean(quiz.value?.questions?.some((item) => item.format === 'translation'))
+)
+const isOpenQuiz = computed(() => isWritingQuiz.value || isTranslationQuiz.value)
+
+function hasChoices(item) {
+  return Array.isArray(item?.options) && item.options.filter((option) => String(option || '').trim()).length >= 2
+}
+
+function isOpenFormat(item) {
+  // 有四选一选项时优先选择题，防止阅读/听力被误标成 writing 后变成文本框
+  if (hasChoices(item)) return false
+  return item?.format === 'writing' || item?.format === 'translation'
+}
+
+const answeredCount = computed(() =>
+  answers.value.filter((item) => (typeof item === 'string' ? item.trim() : item >= 0)).length
+)
+
+function wordCount(text) {
+  return String(text || '').match(/[A-Za-z]+(?:'[A-Za-z]+)?/g)?.length || 0
+}
 
 // 词汇类知识点走独立的单词卡（VocabLab），不进入随堂测选择题
 const isVocabName = (name) => /词/.test(String(name || ''))
@@ -111,8 +140,7 @@ const kpOptions = computed(() => [
   { value: '', label: '自动选择最薄弱' },
   ...quizPoints.value.map((point) => ({
     value: point.id,
-    label: `${point.name}（${Math.round(point.mastery * 100)}%）`,
-    hint: pointHint(point)
+    label: `${point.name}（${Math.round(point.mastery * 100)}%）`
   }))
 ])
 
@@ -158,7 +186,7 @@ const selectedBankPoint = computed(() => {
 const bankSourceLabel = (source) =>
   ({
     tiku: '题库',
-    local: '内置题库',
+    local: '学迹题库',
     online_cache: '已缓存在线题',
     external_cache: '外部题库缓存',
     external_api: '外部题库',
@@ -184,7 +212,11 @@ function pointHint(point) {
   if (!info) return ''
   // 标签要与真实出题来源一致：模型出题的考点不能标成「内置 N 题」
   if (info.material === 'listening') return '听力材料'
-  if (info.material === 'passage') return '阅读文章'
+  if (info.material === 'cloze') return '选词填空'
+  if (info.material === 'matching') return '长篇匹配'
+  if (info.material === 'passage') return '仔细阅读'
+  if (info.material === 'writing' || info.source === 'writing') return '写作练习'
+  if (info.material === 'translation' || info.source === 'translation') return '翻译练习'
   if (info.source === 'tiku') return `${info.tiku_question_count} 题`
   if (info.source === 'model') return '模型生成'
   if (info.source === 'external_api') return '外部题库'
@@ -195,10 +227,16 @@ function pointHint(point) {
 // 「各知识点对应题库」列表里的来源说明：材料题说明生成方式，数理题说明题库题量
 function pointSourceDetail(info) {
   if (!info) return ''
-  if (info.material === 'listening') return '听力材料题 · 模型生成音频脚本 + 题干'
-  if (info.material === 'passage') return '阅读材料题 · 模型生成完整文章 + 多题'
+  if (info.material === 'listening') return '听力材料题 · 先听再选，交卷后看原文'
+  if (info.material === 'cloze') return '选词填空 · 挖空短文 + 词库'
+  if (info.material === 'matching') return '长篇阅读 · 段落匹配'
+  if (info.material === 'passage') return '仔细阅读 · 篇章 + 四选一'
+  if (info.material === 'writing' || info.source === 'writing') return '英文写作练习 · 按提示写短文并批改'
+  if (info.material === 'translation' || info.source === 'translation') {
+    return '中译英开放作答 · 按四六级档次批改'
+  }
   if (info.source === 'tiku') return `题库 ${info.tiku_question_count} 道对应题`
-  if (info.source === 'model') return '题库未收录 · 模型实时生成'
+  if (info.source === 'model') return '按这个知识点现场出题'
   if (info.source === 'external_api') return '外部题库接口取题'
   if (info.local_question_count) return `${info.local_question_count} 道内置题`
   if (info.cached_question_count) return `${info.cached_question_count} 道在线缓存题`
@@ -220,18 +258,26 @@ async function loadPoints() {
     }
     return
   }
-  bankLoading.value = true
-  const [pointsResult, catalogResult] = await Promise.allSettled([
-    api.knowledgePoints(store.currentGoalId),
-    api.questionBankCatalog(store.currentGoalId)
-  ])
-  if (pointsResult.status === 'fulfilled') points.value = pointsResult.value
-  else notify(pointsResult.reason.message, true)
-  if (catalogResult.status === 'fulfilled') bankCatalog.value = catalogResult.value
-  else notify(catalogResult.reason.message, true)
+  const cachedPoints = peek(pointsPath())
+  if (Array.isArray(cachedPoints) && cachedPoints.length) {
+    points.value = cachedPoints
+  }
+  bankLoading.value = !bankCatalog.value
+  const pointsPromise = api.knowledgePoints(store.currentGoalId)
+  const catalogPromise = api.questionBankCatalog(store.currentGoalId)
+  try {
+    points.value = await pointsPromise
+  } catch (e) {
+    if (!points.value.length) notify(e.message, true)
+  }
+  try {
+    bankCatalog.value = await catalogPromise
+  } catch (e) {
+    notify(e.message, true)
+  }
   if (kpId.value && !points.value.some((point) => point.id === Number(kpId.value))) kpId.value = ''
   bankLoading.value = false
-  await loadHistory()
+  loadHistory()
 }
 
 async function loadHistory() {
@@ -281,19 +327,19 @@ function backToSetup() {
 }
 
 async function generate() {
+  if (generateBusy.pending.value) return
   if (!store.currentGoalId) return
-  generating.value = true
   result.value = null
   try {
-    quiz.value = await api.generateQuiz(store.currentGoalId, {
-      kp_id: kpId.value ? Number(kpId.value) : null,
-      count: Number(count.value)
+    await generateBusy.run(async () => {
+      quiz.value = await api.generateQuiz(store.currentGoalId, {
+        kp_id: kpId.value ? Number(kpId.value) : null,
+        count: Number(count.value)
+      })
+      answers.value = quiz.value.questions.map((item) => (isOpenFormat(item) ? '' : -1))
     })
-    answers.value = new Array(quiz.value.questions.length).fill(-1)
   } catch (e) {
     notify(e.message, true)
-  } finally {
-    generating.value = false
   }
 }
 
@@ -302,25 +348,28 @@ function choose(index, optionIndex) {
 }
 
 async function submit() {
-  if (!quiz.value) return
-  if (answers.value.some((item) => item < 0)) {
+  if (!quiz.value || submitBusy.pending.value) return
+  const unfinished = quiz.value.questions.some((item, index) => {
+    const answer = answers.value[index]
+    return isOpenFormat(item) ? !String(answer || '').trim() : !(answer >= 0)
+  })
+  if (unfinished) {
     notify('还有题目没有作答', true)
     return
   }
-  submitting.value = true
   try {
-    const data = await api.submitQuiz(store.currentGoalId, {
-      quiz_id: quiz.value.quiz_id,
-      answers: answers.value
+    await submitBusy.run(async () => {
+      const data = await api.submitQuiz(store.currentGoalId, {
+        quiz_id: quiz.value.quiz_id,
+        answers: answers.value
+      })
+      result.value = data
+      quiz.value = null
+      await loadHistory()
+      notify(`本次得分 ${data.score} 分，错题已自动归因并触发重排`)
     })
-    result.value = data
-    quiz.value = null
-    await loadHistory()
-    notify(`本次得分 ${data.score} 分，错题已自动归因并触发重排`)
   } catch (e) {
     notify(e.message, true)
-  } finally {
-    submitting.value = false
   }
 }
 
@@ -330,20 +379,29 @@ function retry() {
 }
 
 watch(() => store.currentGoalId, loadPoints, { immediate: true })
+
+watch(
+  () => [points.value.length, route.query.kp, route.query.count],
+  () => {
+    const kp = route.query.kp
+    if (kp != null && kp !== '' && points.value.some((point) => point.id === Number(kp))) {
+      kpId.value = Number(kp)
+    }
+    const nextCount = Number(route.query.count)
+    if ([3, 5, 6].includes(nextCount)) count.value = nextCount
+  },
+  { immediate: true }
+)
 </script>
 
 <template>
-  <div v-if="!store.currentGoalId" class="empty">
-    还没有考试目标。请先到 <router-link class="link-btn" to="/goal">目标与资料</router-link> 创建目标。
-  </div>
+  <EmptyGuide v-if="!store.currentGoalId" title="还没有考试目标" message="先设目标并导入知识点，才能按弱项出题。" />
 
   <div v-else class="stack">
+    <RoundBoard place="try" />
     <div class="hero">
-      <h1>AI 随堂测 · 出题、判分、归因一次完成</h1>
-      <p>
-        先按考点从题库取题（一个考点对应题库里的一门课，题与考点一一对应）；题库没有的考点再用模型实时出题，
-        都不可用时退回内置题库兜底，每题卡片都会标注真实来源。最终由服务端判分，答错会进入错题本并更新掌握度。
-      </p>
+      <h1>随堂测</h1>
+      <p>按知识点出题判分，答错进入错题本。</p>
       <div class="hero-meta">
         <div class="hero-meta-item">
           <strong>{{ points.length }}</strong>
@@ -364,16 +422,17 @@ watch(() => store.currentGoalId, loadPoints, { immediate: true })
       </div>
     </div>
 
-    <div class="card qbank-panel">
-      <div class="card-head">
+    <details class="card qbank-panel">
+      <summary class="card-head" style="cursor: pointer; list-style: none">
         <div>
-          <div class="card-title">对应题库与接口状态</div>
-          <div class="card-sub">先按考点从题库取题（一个考点一门课），取不到再用模型补；题目卡片标注真实来源。</div>
+          <div class="card-title">题库来源</div>
+          <div class="card-sub">按需展开</div>
         </div>
-        <button class="btn btn-ghost btn-sm" :disabled="bankTesting || bankLoading" @click="testBankApi">
-          {{ bankTesting ? '正在探测题库…' : '探测题库是否可用' }}
+        <button class="btn btn-ghost btn-sm" :disabled="bankTesting || bankLoading" @click.stop="testBankApi">
+          {{ bankTesting ? '正在探测题库…' : '探测题库' }}
         </button>
-      </div>
+      </summary>
+      <div style="margin-top: 12px">
       <div class="grid qbank-stats">
         <div class="stat">
           <div class="stat-label">知识点</div>
@@ -384,7 +443,7 @@ watch(() => store.currentGoalId, loadPoints, { immediate: true })
           <div class="stat-value">{{ bankSummary.tiku_count || 0 }}</div>
         </div>
         <div class="stat">
-          <div class="stat-label">内置题库可兜底</div>
+          <div class="stat-label">学迹题库</div>
           <div class="stat-value">{{ bankSummary.local_count }}</div>
         </div>
         <div class="stat">
@@ -405,32 +464,12 @@ watch(() => store.currentGoalId, loadPoints, { immediate: true })
         </div>
       </div>
       <div class="qbank-status-row">
-        <span class="tag" :class="bankCatalog?.tiku_adapter?.configured ? 'tag-review' : 'tag-pending'">
-          {{ bankCatalog?.tiku_adapter?.configured ? '题库已连接' : '题库暂未接入' }}
-        </span>
-        <span class="tag" :class="bankCatalog?.external_api_configured ? 'tag-review' : 'tag-pending'">
-          {{ bankCatalog?.external_api_configured ? '外部题库已接入' : '外部题库暂未接入' }}
-        </span>
-        <span class="tag" :class="bankCatalog?.online_generation_available ? 'tag-study' : 'tag-pending'">
-          {{ bankCatalog?.online_generation_available ? '智能出题可用' : '当前使用内置题库' }}
-        </span>
-        <span class="small muted">
-          每个考点在题库里是一门课，选「定积分」只会取到定积分的题；阅读 / 听力是材料题，由模型生成整篇文章与听力脚本。
-        </span>
+        <span class="tag tag-study">按知识点出题</span>
+        <span class="small muted">选中的知识点决定这一组题，做完后答错的会进入错题本。</span>
       </div>
-      <div v-if="bankTestResult" class="qbank-test-result" :class="`is-${bankTestResult.status}`" role="status">
+      <div v-if="bankTestResult && bankTestResult.status === 'ok'" class="qbank-test-result is-ok" role="status">
         <span class="qbank-test-indicator"></span>
-        <strong>
-          {{
-            bankTestResult.status === 'ok'
-              ? '外部题库接口可用'
-              : bankTestResult.status === 'not_configured'
-                ? '外部题库尚未配置'
-                : bankTestResult.status === 'timeout'
-                  ? '外部题库请求超时'
-                  : '外部题库接口未通过'
-          }}
-        </strong>
+        <strong>题库已连通</strong>
         <span>{{ bankTestResult.detail }}</span>
         <small v-if="bankTestResult.latency_ms !== null && bankTestResult.latency_ms !== undefined">
           {{ bankTestResult.latency_ms }} ms
@@ -475,7 +514,8 @@ watch(() => store.currentGoalId, loadPoints, { immediate: true })
           {{ bankLoading ? '正在读取题库覆盖…' : '当前目标还没有知识点，请先导入资料或应用学科包。' }}
         </div>
       </div>
-    </div>
+      </div>
+    </details>
 
     <div class="row-between">
       <div class="row">
@@ -587,8 +627,8 @@ watch(() => store.currentGoalId, loadPoints, { immediate: true })
         </div>
         <div class="field">
           <label class="label-spacer">&nbsp;</label>
-          <button class="btn btn-block" :disabled="generating" @click="generate">
-            {{ generating ? 'AI 出题中...' : '开始测试' }}
+          <button class="btn btn-block" :disabled="generating" :aria-busy="generating" @click="generate">
+            {{ busyLabel(generateBusy, '开始测试', 'AI 出题中…') }}
           </button>
         </div>
       </div>
@@ -597,10 +637,12 @@ watch(() => store.currentGoalId, loadPoints, { immediate: true })
     <div v-if="quiz" class="card">
       <div class="card-head">
         <div>
-          <div class="card-title">随堂测进行中</div>
-          <div class="card-sub">{{ engineLabel }} · 已作答 {{ answeredCount }} / {{ quiz.questions.length }}</div>
+          <div class="card-title">
+            {{ isTranslationQuiz ? '翻译练习进行中' : isWritingQuiz ? '写作练习进行中' : '随堂测进行中' }}
+          </div>
+          <div class="card-sub">已作答 {{ answeredCount }} / {{ quiz.questions.length }}</div>
         </div>
-        <button class="btn btn-ghost btn-sm" @click="backToSetup">放弃本组</button>
+        <button class="btn btn-ghost btn-sm" @click="backToSetup">返回</button>
       </div>
 
       <div class="stack">
@@ -613,9 +655,26 @@ watch(() => store.currentGoalId, loadPoints, { immediate: true })
           <div v-for="question in group.questions" :key="question.index" class="quiz-question">
             <div class="quiz-stem">
               <span class="quiz-index">{{ question.index + 1 }}</span>
-              <span>{{ question.question }}</span>
+              <span style="white-space: pre-wrap">{{ question.question }}</span>
             </div>
-            <div class="quiz-options">
+            <div v-if="isOpenFormat(question)" class="quiz-writing">
+              <div v-if="question.format === 'translation' && question.source_text" class="task-reason" style="margin-bottom: 10px">
+                中文原句：{{ question.source_text }}
+              </div>
+              <textarea
+                class="input"
+                :rows="question.format === 'translation' ? 5 : 8"
+                :placeholder="question.hint || (question.format === 'translation' ? '在此输入英文译文' : '在此用英文作答')"
+                :value="answers[question.index]"
+                @input="answers[question.index] = $event.target.value"
+              ></textarea>
+              <div class="small muted" style="margin-top: 6px">
+                约 {{ wordCount(answers[question.index]) }} 词
+                <span v-if="question.min_words"> · 建议不少于 {{ question.min_words }} 词</span>
+                <span v-if="question.format === 'translation'"> · 按忠实 / 词汇 / 语法 / 流畅批改</span>
+              </div>
+            </div>
+            <div v-else-if="hasChoices(question)" class="quiz-options">
               <button
                 v-for="(option, optionIndex) in question.options"
                 :key="optionIndex"
@@ -627,16 +686,25 @@ watch(() => store.currentGoalId, loadPoints, { immediate: true })
                 <span>{{ option }}</span>
               </button>
             </div>
-            <div class="small muted" style="margin-top: 6px">
-              知识点：{{ question.kp_name || '未关联' }}
-              <span v-if="question.source"> · 来源：{{ question.source }}</span>
+            <div v-else class="task-reason" style="margin-top: 10px">
+              本题选项缺失或未对齐篇章，请点返回后重新出题。
             </div>
           </div>
         </div>
       </div>
 
-      <button class="btn btn-block" style="margin-top: 16px" :disabled="submitting" @click="submit">
-        {{ submitting ? '判分与重排中...' : '提交并查看结果' }}
+      <button class="btn btn-block" style="margin-top: 16px" :disabled="submitting" :aria-busy="submitting" @click="submit">
+        {{
+          submitBusy.shown.value
+            ? isOpenQuiz
+              ? '批改中…'
+              : '判分与重排中…'
+            : isTranslationQuiz
+              ? '提交译文并批改'
+              : isWritingQuiz
+                ? '提交写作并批改'
+                : '提交并查看结果'
+        }}
       </button>
     </div>
 
@@ -645,7 +713,7 @@ watch(() => store.currentGoalId, loadPoints, { immediate: true })
         <div class="card-head">
           <div>
             <div class="card-title">本次结果</div>
-            <div class="card-sub">{{ engineLabel }} · 答对 {{ result.correct }} / {{ result.total }}</div>
+            <div class="card-sub">答对 {{ result.correct }} / {{ result.total }}</div>
           </div>
           <span class="tag" :class="result.score >= 60 ? 'tag-review' : 'tag-skipped'">{{ result.score }} 分</span>
         </div>
@@ -685,8 +753,14 @@ watch(() => store.currentGoalId, loadPoints, { immediate: true })
               <b>{{ item.question }}</b>
               <span class="tag" :class="`tag-${item.category}`">{{ item.category_label }}</span>
             </div>
-            <div class="small" style="margin-top: 6px">
-              你的答案：{{ item.chosen }}　正确答案：{{ item.correct }}
+            <div class="small" style="margin-top: 6px; white-space: pre-wrap">
+              你的答案：{{ item.chosen }}
+              <template v-if="item.attribution === 'translation' || item.attribution === 'writing'">
+                <br />参考：{{ item.correct }}
+              </template>
+              <template v-else>
+                　正确答案：{{ item.correct }}
+              </template>
             </div>
             <div v-if="item.solution_steps && item.solution_steps.length" style="margin-top: 8px">
               <div class="small muted" style="margin-bottom: 4px">解题步骤</div>
@@ -727,7 +801,7 @@ watch(() => store.currentGoalId, loadPoints, { immediate: true })
         </div>
 
         <div class="row" style="margin-top: 16px">
-          <button class="btn" :disabled="generating" @click="backToSetup">再做一组</button>
+          <button class="btn" :disabled="generating" :aria-busy="generating" @click="backToSetup">再做一组</button>
           <button class="btn btn-ghost" @click="router.push('/today')">回到今日</button>
           <button class="btn btn-ghost" @click="router.push('/practice?tab=mistakes')">去错题本</button>
         </div>

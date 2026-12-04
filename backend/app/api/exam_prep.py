@@ -10,6 +10,7 @@
 from typing import List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -76,9 +77,15 @@ async def get_day(
     """某一天的完整课表：三段安排 + 知识网络 + 真实视频课程。"""
     goal = get_user_goal(goal_id, user, db)
     try:
-        return await exam_prep.day_detail(db, user, goal, day_index)
+        payload = await exam_prep.day_detail(db, user, goal, day_index)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    if payload.get("videos_pending"):
+        return JSONResponse(
+            content=payload,
+            headers={"x-swr-soft": "2", "x-swr-hard": "3"},
+        )
+    return payload
 
 
 @router.post("/{goal_id}/exam-prep/stage-exam")
@@ -119,7 +126,7 @@ async def submit_stage_exam(
     """提交阶段模考：判分、补齐详细解析并把成绩落到阶段上。"""
     goal = get_user_goal(goal_id, user, db)
     try:
-        result = grade_quiz(db, user, goal, payload.quiz_id, payload.answers)
+        result = await grade_quiz(db, user, goal, payload.quiz_id, payload.answers)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     await quiz_service.enrich_explanations(result.get("wrong") or [])

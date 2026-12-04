@@ -1,11 +1,13 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
+import ColdStart from '../components/ColdStart.vue'
 import { store, notify } from '../store'
 import AppSelect from '../components/AppSelect.vue'
 import DetailModal from '../components/DetailModal.vue'
 
 const loading = ref(true)
+const insufficient = ref(false)
 const data = ref({ items: [], ranking: [], strategies: [] })
 const detail = ref(null)
 
@@ -48,12 +50,12 @@ const strategyLabel = computed(() => {
 const practiceAnswered = computed(() => practiceAnswers.value.filter((item) => item !== -1 && item !== null).length)
 // 出题引擎如实标注：命中本地题库不等于「规则兜底」，两者不能混成一个标签。
 const ENGINE_LABEL = {
-  llm: 'DeepSeek 实时出题',
-  bank: '内置题库兜底出题',
-  'bank+llm': '模型出题 + 内置题库补题',
-  external: '外部题库 API',
-  'external+llm': '外部题库 API + 模型补题',
-  'bank+external': '内置题库 + 外部题库 API',
+  llm: '智能出题',
+  bank: '题库出题',
+  'bank+llm': '题库 + 智能补题',
+  external: '外部题库',
+  'external+llm': '外部题库 + 智能补题',
+  'bank+external': '题库组合',
   rule: '系统出题'
 }
 const practiceEngine = computed(() => {
@@ -231,19 +233,17 @@ onMounted(() => {})
 </script>
 
 <template>
+  <ColdStart @update:insufficient="(v) => (insufficient = v)" />
   <div v-if="!store.currentGoalId" class="empty">
-    还没有考试目标。请先到 <router-link class="link-btn" to="/goal">目标与资料</router-link> 创建目标。
+    还没有考试目标。请先到 <router-link class="link-btn" to="/setup">开始设置</router-link>。
   </div>
 
   <div v-else-if="loading" class="empty">正在读取实验记录...</div>
 
-  <div v-else class="stack">
+  <div v-else-if="!insufficient" class="stack">
     <div class="hero">
-      <h1>策略实验室</h1>
-      <p>
-        不同的人适合不同的学习方式。用 3 天小实验比较精读、刷题、闪卡与 AI 讲解的真实收益。
-        点开进行中的实验即可现场做一组真实题目，得分直接作为实验的即时测试分数，而不是手填。
-      </p>
+      <h1>策略实验</h1>
+      <p>用 3 天小实验比较精读、刷题、闪卡与讲解的收益。</p>
       <div class="hero-meta">
         <div class="hero-meta-item">
           <strong>{{ running.length }}</strong>

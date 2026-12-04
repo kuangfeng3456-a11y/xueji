@@ -30,8 +30,10 @@ from ..schemas import (
     ProbeSubmitOut,
     ThoughtTraceOut,
 )
+from ..services.data_status import attach_status
 from ..services.freshness import scan_freshness
 from ..services.panel import list_agent_runs, run_debate, run_review
+from ..services.throttle import limit_user
 from ..services.probes import generate_probes, probe_to_dict, submit_probe
 from ..services.thought_trace import get_or_create_trace, trace_to_dict
 
@@ -279,7 +281,9 @@ async def panel_debate(
     user: User = Depends(get_current_user),
 ) -> DebateOut:
     goal = get_user_goal(goal_id, user, db)
+    limit_user(user.id, "panel", limit=20, window=60)
     result = await run_debate(db, user, goal, payload.topic)
+    attach_status(db, user.id, goal.id, result)
     return DebateOut(**result)
 
 

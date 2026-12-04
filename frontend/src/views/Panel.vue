@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
+import ColdStart from '../components/ColdStart.vue'
 import { store, notify } from '../store'
 import DetailModal from '../components/DetailModal.vue'
 
@@ -21,6 +22,7 @@ function openOpinion(opinion) {
 }
 const history = ref([])
 const loading = ref(true)
+const insufficient = ref(false)
 const running = ref(false)
 const debate = ref(null)
 const debateRuns = ref([])
@@ -44,7 +46,7 @@ async function runDebate() {
   try {
     debate.value = await api.panelDebate(store.currentGoalId, topic.value)
     debateRuns.value = await api.panelRuns(store.currentGoalId, debate.value.run_id)
-    notify('六角色辩论完成，裁决与轨迹已写入证据链')
+    notify('辩论完成')
     await load()
   } catch (e) {
     notify(e.message, true)
@@ -89,7 +91,7 @@ async function run() {
   running.value = true
   try {
     review.value = await api.panelReview(store.currentGoalId, topic.value)
-    notify('评审团已完成审查，结论已写入证据链')
+    notify('评审完成')
     await load()
   } catch (e) {
     notify(e.message, true)
@@ -122,33 +124,27 @@ const panelStats = computed(() => {
 </script>
 
 <template>
+  <ColdStart @update:insufficient="(v) => (insufficient = v)" />
   <div v-if="!store.currentGoalId" class="empty">
-    还没有考试目标。请先到 <router-link class="link-btn" to="/goal">目标与资料</router-link> 创建目标。
+    还没有考试目标。请先到 <router-link class="link-btn" to="/setup">开始设置</router-link>。
   </div>
 
-  <div v-else class="stack">
+  <div v-else-if="!insufficient" class="stack">
     <div class="hero">
-      <h1>多智能体学习评审团</h1>
-      <p>
-        不让一个 AI 直接替你决定。计划官、诊断官、风险官、教练分别从不同职责审查当前学习决策，
-        给出观察、担忧与建议，再由主持人汇总裁决。每个角色意见都会进入学习证据链。
-      </p>
+      <h1>评审团</h1>
+      <p>计划、诊断、风险、教练四角色审查后汇总。</p>
       <div class="hero-meta">
         <div class="hero-meta-item">
           <strong>4</strong>
-          <span>评审角色</span>
+          <span>角色</span>
         </div>
         <div class="hero-meta-item">
           <strong>{{ history.length }}</strong>
-          <span>历史评审</span>
+          <span>历史</span>
         </div>
         <div class="hero-meta-item">
           <strong>{{ review ? review.votes.filter((v) => v === '支持').length : '—' }}</strong>
-          <span>本次支持票</span>
-        </div>
-        <div class="hero-meta-item">
-          <strong>{{ review ? review.engine : '—' }}</strong>
-          <span>评审引擎</span>
+          <span>支持票</span>
         </div>
       </div>
     </div>
@@ -157,7 +153,7 @@ const panelStats = computed(() => {
       <div class="card-head">
         <div>
           <div class="card-title">发起一次评审</div>
-          <div class="card-sub">选择议题，评审团会读取准备度、风险、漏洞与今日任务后独立发言</div>
+          <div class="card-sub">选择议题后开始评审</div>
         </div>
         <div class="row">
           <button class="btn btn-ghost" :disabled="debateRunning" @click="runDebate">
@@ -192,7 +188,7 @@ const panelStats = computed(() => {
         <div class="card-head">
           <div>
             <div class="card-title">评审结论：{{ review.topic }}</div>
-            <div class="card-sub">由 {{ review.engine === 'llm' ? 'DeepSeek' : '规则评审' }} 生成</div>
+            <div class="card-sub">评审结果</div>
           </div>
           <span class="tag tag-review">{{ review.votes.join(' / ') || '已汇总' }}</span>
         </div>
@@ -240,7 +236,7 @@ const panelStats = computed(() => {
         <div>
           <div class="card-title">六角色辩论：{{ debate.topic }}</div>
           <div class="card-sub">
-            run {{ debate.run_id }} · {{ debate.engine === 'llm' ? '智能讲解' : '备用讲解' }} · 点击角色查看证据
+            run {{ debate.run_id }} · {{ debate.engine === 'llm' ? '智能讲解' : '教练讲解' }} · 点击角色查看证据
           </div>
         </div>
         <span class="tag" :class="debate.arbiter && debate.arbiter.score >= 60 ? 'tag-review' : 'tag-time'">

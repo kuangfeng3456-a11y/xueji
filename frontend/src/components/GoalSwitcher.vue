@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { store, setGoal, currentGoal } from '../store'
+import { store, setGoal, currentGoal, daysLeft } from '../store'
 
 const router = useRouter()
 const open = ref(false)
@@ -38,7 +38,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
         <span class="goal-trigger-main">
           <span class="goal-trigger-name">{{ current.exam_name }}</span>
           <span class="goal-trigger-meta">
-            剩 {{ current.days_left }} 天 · {{ current.knowledge_count }} 个知识点 · 掌握度
+            剩 {{ daysLeft(current.exam_date) }} 天 · {{ current.knowledge_count }} 个知识点 · 掌握度
             {{ Math.round(current.avg_mastery * 100) }}%
           </span>
         </span>
@@ -65,7 +65,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
           <span v-if="goal.id === store.currentGoalId" class="goal-option-check">当前</span>
         </span>
         <span class="goal-option-meta">
-          剩 {{ goal.days_left }} 天 · {{ goal.knowledge_count }} 个知识点 · 掌握度
+          剩 {{ daysLeft(goal.exam_date) }} 天 · {{ goal.knowledge_count }} 个知识点 · 掌握度
           {{ Math.round(goal.avg_mastery * 100) }}% · 完成率 {{ Math.round(goal.completed_rate * 100) }}%
         </span>
       </button>

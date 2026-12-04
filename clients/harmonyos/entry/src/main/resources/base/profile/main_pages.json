@@ -1,7 +1,13 @@
 {
   "src": [
     "pages/LoginPage",
-    "pages/TodayPage",
+    "pages/Index",
+    "pages/Mistakes",
+    "pages/Quiz",
+    "pages/Flashcards",
+    "pages/KnowledgeMap",
+    "pages/EvalCenter",
+    "pages/Integrations",
     "pages/CapturePage",
     "pages/CoachPage",
     "pages/ReviewPage",

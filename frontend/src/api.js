@@ -209,6 +209,11 @@ if (typeof window !== 'undefined') {
   window.addEventListener('xueji:logout', () => clearGetCache())
 }
 
+export function peek(path) {
+  const hit = readGetCache(path)
+  return hit ? cloneData(hit.data) : null
+}
+
 function cloneData(data) {
   if (data == null || typeof data !== 'object') return data
   try {
@@ -384,6 +389,8 @@ export const api = {
   latestReport: (goalId) => request(`/goals/${goalId}/reports/latest`),
 
   dashboard: (goalId) => request(`/dashboard${goalId ? `?goal_id=${goalId}` : ''}`),
+  thread: (goalId) => request(`/thread${goalId ? `?goal_id=${goalId}` : ''}`, { skipCache: true }),
+  round: (goalId) => request(`/round${goalId ? `?goal_id=${goalId}` : ''}`),
   rhythm: (goalId, days = 28) => request(`/goals/${goalId}/rhythm?days=${days}`),
   dailyReview: (goalId, day) =>
     request(`/goals/${goalId}/daily-review${day ? `?day=${day}` : ''}`),
@@ -405,6 +412,13 @@ export const api = {
   buddies: () => request('/buddies'),
   addBuddy: (username) => request('/buddies', { method: 'POST', body: { username } }),
   removeBuddy: (id) => request(`/buddies/${id}`, { method: 'DELETE' }),
+  friendInbox: () => request('/friends', { skipCache: true }),
+  friendRequest: (username) => request('/friends/requests', { method: 'POST', body: { username } }),
+  acceptFriend: (id) => request(`/friends/requests/${id}/accept`, { method: 'POST' }),
+  rejectFriend: (id) => request(`/friends/requests/${id}/reject`, { method: 'POST' }),
+  friendMessages: (chatId) => request(`/friends/chats/${chatId}/messages`, { skipCache: true }),
+  sendFriendMessage: (chatId, text) =>
+    request(`/friends/chats/${chatId}/messages`, { method: 'POST', body: { text } }),
 
   askCoach: (body) => request('/coach/ask', { method: 'POST', body, timeout: LONG_TIMEOUT }),
   autoAdjust: (goalId) => request(`/goals/${goalId}/auto-adjust`, { method: 'POST' }),
@@ -540,6 +554,26 @@ export const api = {
     request(`/campus/classes/${classId}/assignments`, { method: 'POST', body: { slug } }),
   campusLogs: () => request('/campus/bridge/logs'),
 
+practiceStatus: (goalId) => request(`/goals/${goalId}/practice/status`),
+  practiceStart: (goalId, body) =>
+    request(`/goals/${goalId}/practice/start`, { method: 'POST', body }),
+  practiceAnswer: (goalId, sessionId, body) =>
+    request(`/goals/${goalId}/practice/sessions/${sessionId}/answer`, { method: 'POST', body }),
+  practiceFinish: (goalId, sessionId) =>
+    request(`/goals/${goalId}/practice/sessions/${sessionId}/finish`, { method: 'POST' }),
+  practiceTeach: (goalId, sessionId, body) =>
+    request(`/goals/${goalId}/practice/sessions/${sessionId}/teach`, { method: 'POST', body }),
+  practiceStar: (goalId, body) =>
+    request(`/goals/${goalId}/practice/star`, { method: 'POST', body }),
+  practiceCustom: (goalId, limit = 50) =>
+    request(`/goals/${goalId}/practice/custom?limit=${limit}`),
+  practiceImport: (goalId, file, sourceName = '') => {
+    const form = new FormData()
+    form.append('file', file)
+    if (sourceName) form.append('source_name', sourceName)
+    return request(`/goals/${goalId}/practice/import`, { method: 'POST', body: form })
+  },
+
   vocabSession: (goalId, kpId, limit = 20) =>
     request(`/goals/${goalId}/vocab?kp_id=${kpId}&limit=${limit}`),
   vocabReview: (goalId, body) =>
@@ -668,8 +702,8 @@ export const api = {
       body: { regenerate: true },
       timeout: LONG_TIMEOUT
     }),
-  examPrepDay: (goalId, dayIndex) =>
-    request(`/goals/${goalId}/exam-prep/day/${dayIndex}`, { timeout: LONG_TIMEOUT }),
+  examPrepDay: (goalId, dayIndex, options) =>
+    request(`/goals/${goalId}/exam-prep/day/${dayIndex}`, { timeout: LONG_TIMEOUT, ...(options || {}) }),
   examPrepStageExam: (goalId, stageId, count = 6) =>
     request(`/goals/${goalId}/exam-prep/stage-exam`, {
       method: 'POST',
